@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import gspread
 import numpy as np
@@ -24,6 +25,8 @@ import pandas as pd
 import requests
 import streamlit as st
 from google.oauth2.service_account import Credentials
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # 상수 및 워크시트 스키마 정의
@@ -488,6 +491,103 @@ def update_user_profile(
 # ---------------------------------------------------------------------------
 
 
+def normalize_redirect_uri(raw_redirect_uri: str, request_host: str | None = None) -> dict[str, Any]:
+    """st.secrets['strava']['redirect_uri']를 Strava 규격에 맞게 정규화하고 진단 정보를 반환한다.
+
+    - 앞뒤 공백·따옴표·내부 개행 제거
+    - 프로토콜(http/https) 누락 시 localhost는 http://, 외부 도메인은 https:// 자동 보완
+    - 루트/끝자리 슬래시('/') 및 불필요한 query/fragment 제거
+    - 현재 접속 호스트(request_host)와 도메인 불일치 시 경고 생성
+    """
+    cleaned = str(raw_redirect_uri or "").strip().strip('"').strip("'")
+    cleaned = re.sub(r"\s+", "", cleaned)
+    warnings_list: list[str] = []
+
+    if not cleaned:
+        return {
+            "redirect_uri": "",
+            "callback_domain": "",
+            "is_valid": False,
+            "is_localhost": False,
+            "host_mismatch": False,
+            "warnings": ["st.secrets['strava']['redirect_uri'] 값이 비어 있습니다."],
+        }
+
+    if "://" not in cleaned:
+        lower_head = cleaned.lower()
+        inferred_scheme = (
+            "http"
+            if lower_head.startswith("localhost") or lower_head.startswith("127.0.0.1")
+            else "https"
+        )
+        cleaned = f"{inferred_scheme}://{cleaned}"
+        warnings_list.append(f"redirect_uri에 프로토콜이 누락되어 `{inferred_scheme}://`를 자동 보완했습니다.")
+
+    parsed = urlparse(cleaned)
+    scheme = (parsed.scheme or "https").lower()
+    hostname = (parsed.hostname or "").lower()
+    port = parsed.port
+
+    if not hostname or scheme not in {"http", "https"}:
+        return {
+            "redirect_uri": cleaned,
+            "callback_domain": "",
+            "is_valid": False,
+            "is_localhost": False,
+            "host_mismatch": False,
+            "warnings": ["유효한 redirect_uri 형식이 아닙니다. 예: https://your-app.streamlit.app"],
+        }
+
+    is_localhost = hostname in {"localhost", "127.0.0.1"}
+    if not is_localhost and scheme != "https":
+        warnings_list.append("배포 환경 redirect_uri는 `https://` 사용을 권장합니다.")
+
+    # 표준 포트(http:80, https:443)는 생략하여 Strava 비교 오차 방지
+    if port and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+        netloc = f"{hostname}:{port}"
+    else:
+        netloc = hostname
+
+    # 끝자리 슬래시('/') 제거로 로컬/모바일/배포 환경 간 불일치 방지
+    normalized_path = (parsed.path or "").rstrip("/")
+    if parsed.path and parsed.path.endswith("/"):
+        warnings_list.append("redirect_uri 끝자리 슬래시(`/`)를 자동으로 제거했습니다.")
+
+    normalized_uri = urlunparse((scheme, netloc, normalized_path, "", "", ""))
+
+    host_mismatch = False
+    clean_req_host = str(request_host or "").strip().lower().split(":")[0]
+    if clean_req_host and clean_req_host != hostname:
+        host_mismatch = True
+        warnings_list.append(
+            f"현재 접속 도메인(`{clean_req_host}`)과 Secrets의 redirect_uri 도메인(`{hostname}`)이 다릅니다. "
+            "Streamlit Cloud Secrets의 `[strava] redirect_uri`를 현재 앱 URL로 맞춰 주세요."
+        )
+
+    return {
+        "redirect_uri": normalized_uri,
+        "callback_domain": hostname,
+        "is_valid": True,
+        "is_localhost": is_localhost,
+        "host_mismatch": host_mismatch,
+        "warnings": warnings_list,
+    }
+
+
+def _get_current_request_host() -> str | None:
+    """Streamlit 컨텍스트 헤더에서 현재 접속 중인 호스트명을 안전하게 조회한다."""
+    try:
+        ctx = getattr(st, "context", None)
+        headers = getattr(ctx, "headers", None) if ctx is not None else None
+        if headers:
+            host = headers.get("host") or headers.get("Host") or headers.get("x-forwarded-host")
+            if host:
+                return str(host).split(",")[0].strip()
+    except Exception:
+        return None
+    return None
+
+
 def build_strava_auth_url(
     client_id: str,
     redirect_uri: str,
@@ -495,16 +595,43 @@ def build_strava_auth_url(
     client_secret: str,
 ) -> str:
     """현재 로그인 user_id가 포함된 Strava OAuth 인가 URL을 생성한다."""
+    norm_info = normalize_redirect_uri(redirect_uri)
+    safe_redirect_uri = norm_info["redirect_uri"] or str(redirect_uri).strip()
     state = create_oauth_state(user_id=user_id, client_secret=client_secret)
     params = {
         "client_id": str(client_id).strip(),
-        "redirect_uri": str(redirect_uri).strip(),
+        "redirect_uri": safe_redirect_uri,
         "response_type": "code",
         "approval_prompt": "auto",
         "scope": "read,activity:read_all",
         "state": state,
     }
     return f"{STRAVA_AUTH_URL}?{urlencode(params)}"
+
+
+def build_safe_oauth_debug_info(
+    auth_url: str,
+    redirect_info: dict[str, Any],
+) -> dict[str, Any]:
+    """비밀키·토큰·state 원문을 마스킹한 안전한 OAuth 검증용 정보를 생성한다."""
+    parsed = urlparse(auth_url)
+    safe_params: list[tuple[str, str]] = []
+    for k, v in parse_qsl(parsed.query, keep_blank_values=True):
+        if k.lower() in {"state", "client_secret", "code", "access_token", "refresh_token"}:
+            safe_params.append((k, "***MASKED***"))
+        else:
+            safe_params.append((k, v))
+
+    masked_auth_url = urlunparse(
+        (parsed.scheme, parsed.netloc, parsed.path, "", urlencode(safe_params), "")
+    )
+    return {
+        "redirect_uri": redirect_info.get("redirect_uri", ""),
+        "callback_domain": redirect_info.get("callback_domain", ""),
+        "masked_auth_url": masked_auth_url,
+        "warnings": list(redirect_info.get("warnings", [])),
+        "host_mismatch": bool(redirect_info.get("host_mismatch", False)),
+    }
 
 
 def exchange_strava_code(client_id: str, client_secret: str, code: str) -> dict[str, Any]:
@@ -1569,7 +1696,10 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
 
     client_id = str(st.secrets["strava"]["client_id"]).strip()
     client_secret = str(st.secrets["strava"]["client_secret"]).strip()
-    redirect_uri = str(st.secrets["strava"]["redirect_uri"]).strip()
+    raw_redirect_uri = str(st.secrets["strava"]["redirect_uri"]).strip()
+    request_host = _get_current_request_host()
+    redirect_info = normalize_redirect_uri(raw_redirect_uri, request_host=request_host)
+    redirect_uri = redirect_info["redirect_uri"] or raw_redirect_uri
 
     # 플래시 메시지 표시
     if st.session_state.get("flash_success"):
@@ -1604,6 +1734,19 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
             user_id=current_user_id,
             client_secret=client_secret,
         )
+        oauth_debug = build_safe_oauth_debug_info(auth_url, redirect_info)
+        logger.info(
+            "Strava OAuth prepared | redirect_uri=%s | callback_domain=%s | host_mismatch=%s",
+            oauth_debug["redirect_uri"],
+            oauth_debug["callback_domain"],
+            oauth_debug["host_mismatch"],
+        )
+
+        if oauth_debug["host_mismatch"] or not redirect_info["is_valid"]:
+            st.warning(
+                "Strava `redirect_uri` 도메인 설정을 확인해 주세요. "
+                "아래 **Strava 연동 설정 점검**에서 일치 여부를 확인할 수 있습니다."
+            )
 
         if token_record:
             expires_dt = datetime.fromtimestamp(token_record["expires_at"]).strftime("%Y-%m-%d %H:%M")
@@ -1641,6 +1784,19 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
         else:
             st.warning("아직 Strava 계정이 연동되지 않았습니다.")
             st.link_button("🟠 Strava 계정 연동하기", auth_url, use_container_width=True, type="primary")
+
+        with st.expander(
+            "🛠️ Strava 연동 설정 점검 (오류 시 확인)",
+            expanded=bool(oauth_debug["host_mismatch"] or not redirect_info["is_valid"]),
+        ):
+            for warn_msg in oauth_debug["warnings"]:
+                st.warning(warn_msg)
+            st.caption("1) Streamlit Secrets `[strava] redirect_uri` (정규화 적용값)")
+            st.code(oauth_debug["redirect_uri"] or "(미설정)", language="text")
+            st.caption("2) Strava API 설정 `Authorization Callback Domain` 입력값")
+            st.code(oauth_debug["callback_domain"] or "(확인 불가)", language="text")
+            st.caption("3) 생성된 Strava Authorize URL (`state` 마스킹됨)")
+            st.code(oauth_debug["masked_auth_url"], language="text")
 
         st.divider()
         st.subheader("⚙️ 프로필 (FTP · 체중) 수정")
