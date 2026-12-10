@@ -121,6 +121,16 @@ POWER_ZONE_LABELS = [
 
 
 # ---------------------------------------------------------------------------
+# 마크다운 렌더링 유틸리티 (GFM 단일 물결표 취소선 오인 방지)
+# ---------------------------------------------------------------------------
+
+
+def _escape_markdown_tilde(text: Any) -> str:
+    """마크다운 텍스트의 물결표(~)가 취소선으로 오인되지 않도록 이스케이프한다."""
+    return str(text).replace(r"\~", "~").replace("~", r"\~")
+
+
+# ---------------------------------------------------------------------------
 # 보안 유틸리티 (비밀번호 해싱 / OAuth state 서명)
 # ---------------------------------------------------------------------------
 
@@ -1943,12 +1953,13 @@ def render_view_home(
     render_bento_kpi_2x2(bento_cards)
 
     # 과부하 경보 또는 컨디션 진단 배너
+    safe_prescription = _escape_markdown_tilde(pmc["recovery_prescription"])
     if pmc["overreaching_alert"]:
         st.error(
-            f"🚨 **{pmc['status_label']}** (Form {form_val:+.1f}) — {pmc['recovery_prescription']}"
+            f"🚨 **{pmc['status_label']}** (Form {form_val:+.1f}) — {safe_prescription}"
         )
     elif pmc["has_data"]:
-        msg = f"**컨디션 진단: {pmc['status_label']}** (Form {form_val:+.1f}) — {pmc['recovery_prescription']}"
+        msg = f"**컨디션 진단: {pmc['status_label']}** (Form {form_val:+.1f}) — {safe_prescription}"
         if pmc["status_level"] == "success":
             st.success(msg)
         elif pmc["status_level"] == "warning":
@@ -2033,10 +2044,12 @@ def render_view_power(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
 
     with st.container(border=True):
         st.markdown(f"#### 🏅 라이더 성향: **{profile_result['rider_type']}**")
-        st.write(profile_result["rider_summary"])
+        st.write(_escape_markdown_tilde(profile_result["rider_summary"]))
         c1, c2 = st.columns(2)
-        c1.success(f"**강점 영역**: {', '.join(profile_result['strengths']) if profile_result['strengths'] else '균형 발달'}")
-        c2.warning(f"**보강(약점) 영역**: {', '.join(profile_result['weaknesses']) if profile_result['weaknesses'] else '뚜렷한 약점 없음'}")
+        strengths_text = _escape_markdown_tilde(", ".join(profile_result["strengths"])) if profile_result["strengths"] else "균형 발달"
+        weaknesses_text = _escape_markdown_tilde(", ".join(profile_result["weaknesses"])) if profile_result["weaknesses"] else "뚜렷한 약점 없음"
+        c1.success(f"**강점 영역**: {strengths_text}")
+        c2.warning(f"**보강(약점) 영역**: {weaknesses_text}")
 
     prof_chart_df = profile_result["profile_df"][["duration", "현재 W/kg", "Coggan 목표 W/kg"]].melt(
         id_vars=["duration"], var_name="구분", value_name="W/kg"
@@ -2089,10 +2102,11 @@ def render_view_load(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
         st.info("동기화된 라이딩 활동이 없습니다. **🚴 라이딩 로그**에서 Strava 활동을 먼저 동기화해 주세요.")
         return
 
+    safe_load_prescription = _escape_markdown_tilde(pmc["recovery_prescription"])
     if pmc["overreaching_alert"]:
-        st.error(f"🚨 **{pmc['status_label']}** (Form {pmc['current_form']:+.1f}) — {pmc['recovery_prescription']}")
+        st.error(f"🚨 **{pmc['status_label']}** (Form {pmc['current_form']:+.1f}) — {safe_load_prescription}")
     else:
-        st.info(f"**{pmc['status_label']}** (Form {pmc['current_form']:+.1f}) — {pmc['recovery_prescription']}")
+        st.info(f"**{pmc['status_label']}** (Form {pmc['current_form']:+.1f}) — {safe_load_prescription}")
 
     m_cols = st.columns(4)
     m_cols[0].metric("체력 (CTL · 42일)", f"{pmc['current_ctl']:.1f}")
@@ -2261,14 +2275,17 @@ def render_view_zones(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
     st.markdown("#### 🏋️ 맞춤형 인터벌 블록 처방")
     for block in plan["recommended_blocks"]:
         with st.container(border=True):
-            st.markdown(f"**{block['title']}** · `{block['frequency']}` ({block['target_domain']})")
-            st.markdown(f"- **처방**: {block['protocol']}")
-            st.caption(block["purpose"])
+            st.markdown(
+                f"**{_escape_markdown_tilde(block['title'])}** · "
+                f"`{block['frequency']}` ({_escape_markdown_tilde(block['target_domain'])})"
+            )
+            st.markdown(f"- **처방**: {_escape_markdown_tilde(block['protocol'])}")
+            st.caption(_escape_markdown_tilde(block["purpose"]))
 
-    with st.expander("🏁 목표일 2주 전 테이퍼링 가이드 (볼륨 41~60% 축소 · 강도 유지)", expanded=False):
+    with st.expander(r"🏁 목표일 2주 전 테이퍼링 가이드 (볼륨 41\~60% 축소 · 강도 유지)", expanded=False):
         taper = plan["tapering_guide"]
-        st.markdown(f"- {taper['week_minus_2']}")
-        st.markdown(f"- {taper['week_minus_1']}")
+        st.markdown(f"- {_escape_markdown_tilde(taper['week_minus_2'])}")
+        st.markdown(f"- {_escape_markdown_tilde(taper['week_minus_1'])}")
 
     st.markdown(f"#### 📋 Coggan 7존 + Sweet Spot 영역표 (FTP {ftp_w:.0f}W / {weight_kg:.1f}kg)")
     st.dataframe(zones_df, use_container_width=True, hide_index=True)

@@ -354,6 +354,11 @@ def build_dynamic_training_prescriptions(target_ftp: float) -> list[dict[str, st
 # ---------------------------------------------------------------------------
 
 
+def _escape_markdown_tilde(text: Any) -> str:
+    """마크다운 텍스트의 물결표(~)가 취소선으로 오인되지 않도록 이스케이프한다."""
+    return str(text).replace(r"\~", "~").replace("~", r"\~")
+
+
 def _apply_wpk_preset(preset_wpk: float) -> None:
     """목표 W/kg 프리셋 버튼 클릭 시 현재 목표 체중 기준으로 필요 FTP(W)를 역산 반영한다."""
     target_weight = safe_positive_float(
@@ -568,10 +573,10 @@ def render_wkg_simulator(
     for col_ctx, item in zip(rx_cols, prescriptions):
         with col_ctx:
             with st.container(border=True):
-                st.markdown(f"**{item['title']}**")
+                st.markdown(f"**{_escape_markdown_tilde(item['title'])}**")
                 st.markdown(f"목표 출력: **`{item['range']}`**")
-                st.markdown(f"- {item['protocol']}")
-                st.caption(item["note"])
+                st.markdown(f"- {_escape_markdown_tilde(item['protocol'])}")
+                st.caption(_escape_markdown_tilde(item["note"]))
 
     st.subheader(f"📋 Coggan 7존 + Sweet Spot 비교표 (현재 {safe_cur_ftp:.0f}W vs 목표 {target_ftp:.0f}W)")
     zone_compare_df = build_coggan_zone_comparison_df(
