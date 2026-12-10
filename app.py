@@ -504,6 +504,232 @@ def update_user_profile(
 
 
 # ---------------------------------------------------------------------------
+# 관리자 권한 판별 및 회원 관리 (권한 변경 / 비밀번호 초기화 / 강퇴)
+# ---------------------------------------------------------------------------
+
+VALID_USER_ROLES = {"admin", "member"}
+
+
+def get_configured_admin_usernames() -> set[str]:
+    """Streamlit Secrets `[admin] usernames`에 지정된 관리자 아이디 집합을 반환한다."""
+    try:
+        admin_sec = st.secrets.get("admin", None)
+    except Exception:
+        return set()
+    if not admin_sec:
+        return set()
+
+    raw_usernames = admin_sec.get("usernames", []) if hasattr(admin_sec, "get") else []
+    if isinstance(raw_usernames, str):
+        items = [part.strip().lower() for part in raw_usernames.split(",")]
+    elif isinstance(raw_usernames, (list, tuple, set)):
+        items = [str(part).strip().lower() for part in raw_usernames]
+    else:
+        items = []
+    return {item for item in items if item}
+
+
+def is_admin_user(user: dict[str, Any] | None) -> bool:
+    """사용자 세션 딕셔너리가 관리자 권한(role=='admin' 또는 Secrets 등록)을 갖는지 판별한다."""
+    if not user or not isinstance(user, dict):
+        return False
+    role_val = str(user.get("role", "member")).strip().lower()
+    if role_val == "admin":
+        return True
+    username_val = str(user.get("username", "")).strip().lower()
+    return bool(username_val and username_val in get_configured_admin_usernames())
+
+
+def _sync_session_user_from_df(users_df: pd.DataFrame, user_id: str) -> dict[str, Any] | None:
+    """최신 users 시트 DataFrame에서 현재 로그인 회원 정보를 재조회한다(강퇴/삭제 시 None)."""
+    uid = str(user_id or "").strip()
+    if not uid or users_df.empty:
+        return None
+    matched = users_df[users_df["user_id"].astype(str).str.strip() == uid]
+    if matched.empty:
+        return None
+    return _row_to_user_session(matched.iloc[0])
+
+
+def _count_total_admins(users_df: pd.DataFrame) -> int:
+    """시트와 Secrets 설정을 종합해 현재 유효한 관리자 수를 반환한다."""
+    if users_df.empty:
+        return 0
+    configured_admins = get_configured_admin_usernames()
+    roles = users_df["role"].astype(str).str.strip().str.lower()
+    usernames = users_df["username"].astype(str).str.strip().str.lower()
+    return int(((roles == "admin") | usernames.isin(configured_admins)).sum())
+
+
+def _verify_actor_is_admin(users_ws: Any, actor_user_id: str) -> tuple[bool, str, pd.DataFrame]:
+    """실행자(actor_user_id)가 실제 users 시트 기준 유효한 관리자인지 재검증한다."""
+    users_df = read_worksheet_df(users_ws, WORKSHEET_SCHEMAS["users"])
+    actor_session = _sync_session_user_from_df(users_df, actor_user_id)
+    if not actor_session:
+        return False, "실행자 계정을 확인할 수 없습니다. 다시 로그인해 주세요.", users_df
+    if not is_admin_user(actor_session):
+        return False, "관리자 권한이 없는 계정입니다.", users_df
+    return True, "", users_df
+
+
+def _format_kst_datetime(raw_iso: Any) -> str:
+    """ISO 8601 가입일시 문자열을 KST(UTC+9) 보기 형식(YYYY-MM-DD HH:MM)으로 변환한다."""
+    text = str(raw_iso or "").strip()
+    if not text:
+        return "-"
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        kst_dt = dt.astimezone(timezone(timedelta(hours=9)))
+        return kst_dt.strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return text[:16].replace("T", " ")
+
+
+def admin_update_user_role(
+    users_ws: Any,
+    actor_user_id: str,
+    target_user_id: str,
+    new_role: str,
+) -> tuple[bool, str]:
+    """관리자가 특정 회원의 권한(admin/member)을 변경한다."""
+    clean_role = str(new_role or "").strip().lower()
+    if clean_role not in VALID_USER_ROLES:
+        return False, "유효하지 않은 권한 값입니다. (`admin` 또는 `member`만 가능)"
+
+    ok, err_msg, users_df = _verify_actor_is_admin(users_ws, actor_user_id)
+    if not ok:
+        return False, err_msg
+
+    actor_uid = str(actor_user_id).strip()
+    target_uid = str(target_user_id).strip()
+    target_session = _sync_session_user_from_df(users_df, target_uid)
+    if not target_session:
+        return False, "대상 회원을 찾을 수 없습니다."
+
+    if actor_uid == target_uid and clean_role != "admin":
+        return False, "본인 계정의 관리자 권한은 직접 해제할 수 없습니다."
+
+    current_is_admin = is_admin_user(target_session)
+    if current_is_admin and clean_role != "admin" and _count_total_admins(users_df) <= 1:
+        return False, "최소 1명의 관리자가 필요하므로 마지막 관리자의 권한은 해제할 수 없습니다."
+
+    row_idx = _find_row_index_by_value(users_ws, "user_id", target_uid)
+    if row_idx is None:
+        return False, "대상 회원의 시트 행을 찾을 수 없습니다."
+
+    sheet_headers = [str(h).strip() for h in users_ws.row_values(1)] or list(WORKSHEET_SCHEMAS["users"])
+    current_row = users_ws.row_values(row_idx)
+    if len(current_row) < len(sheet_headers):
+        current_row = current_row + [""] * (len(sheet_headers) - len(current_row))
+
+    row_dict = {col: current_row[idx] for idx, col in enumerate(sheet_headers)}
+    row_dict["role"] = clean_role
+    updated_row = [row_dict.get(col, "") for col in sheet_headers]
+    end_col = _col_index_to_letter(len(sheet_headers))
+    users_ws.update(values=[updated_row], range_name=f"A{row_idx}:{end_col}{row_idx}")
+
+    role_label = "관리자(admin)" if clean_role == "admin" else "일반 회원(member)"
+    note = ""
+    if clean_role == "member" and target_session["username"].lower() in get_configured_admin_usernames():
+        note = " (단, Secrets `[admin] usernames`에 등록된 아이디는 관리자 권한이 유지됩니다.)"
+    return True, f"`{target_session['username']}` ({target_session['nickname']}) 회원의 권한을 **{role_label}**로 변경했습니다.{note}"
+
+
+def admin_reset_user_password(
+    users_ws: Any,
+    actor_user_id: str,
+    target_user_id: str,
+    new_password: str,
+) -> tuple[bool, str]:
+    """관리자가 비밀번호를 분실한 회원의 비밀번호를 안전한 임시 비밀번호로 재설정한다."""
+    if not isinstance(new_password, str) or len(new_password) < 8:
+        return False, "새 임시 비밀번호는 8자 이상이어야 합니다."
+
+    ok, err_msg, users_df = _verify_actor_is_admin(users_ws, actor_user_id)
+    if not ok:
+        return False, err_msg
+
+    target_uid = str(target_user_id).strip()
+    target_session = _sync_session_user_from_df(users_df, target_uid)
+    if not target_session:
+        return False, "대상 회원을 찾을 수 없습니다."
+
+    row_idx = _find_row_index_by_value(users_ws, "user_id", target_uid)
+    if row_idx is None:
+        return False, "대상 회원의 시트 행을 찾을 수 없습니다."
+
+    sheet_headers = [str(h).strip() for h in users_ws.row_values(1)] or list(WORKSHEET_SCHEMAS["users"])
+    current_row = users_ws.row_values(row_idx)
+    if len(current_row) < len(sheet_headers):
+        current_row = current_row + [""] * (len(sheet_headers) - len(current_row))
+
+    row_dict = {col: current_row[idx] for idx, col in enumerate(sheet_headers)}
+    row_dict["password_hash"] = hash_password(new_password)
+    updated_row = [row_dict.get(col, "") for col in sheet_headers]
+    end_col = _col_index_to_letter(len(sheet_headers))
+    users_ws.update(values=[updated_row], range_name=f"A{row_idx}:{end_col}{row_idx}")
+
+    return True, f"`{target_session['username']}` ({target_session['nickname']}) 회원의 비밀번호를 재설정했습니다."
+
+
+def admin_expel_user(
+    worksheets: dict[str, Any],
+    actor_user_id: str,
+    target_user_id: str,
+) -> tuple[bool, str, dict[str, Any]]:
+    """관리자가 대상 회원을 강퇴하고 계정·Strava 토큰·활동 기록을 영구 삭제한다."""
+    empty_res = {
+        "deleted_users": 0,
+        "deleted_tokens": 0,
+        "deleted_activities": 0,
+        "deauthorized_remote": False,
+    }
+    users_ws = worksheets["users"]
+    ok, err_msg, users_df = _verify_actor_is_admin(users_ws, actor_user_id)
+    if not ok:
+        return False, err_msg, empty_res
+
+    actor_uid = str(actor_user_id).strip()
+    target_uid = str(target_user_id).strip()
+    if not target_uid:
+        return False, "강퇴할 대상을 선택해 주세요.", empty_res
+    if actor_uid == target_uid:
+        return False, "본인 계정은 강퇴할 수 없습니다.", empty_res
+
+    target_session = _sync_session_user_from_df(users_df, target_uid)
+    if not target_session:
+        return False, "대상 회원을 찾을 수 없거나 이미 삭제되었습니다.", empty_res
+
+    if is_admin_user(target_session) and _count_total_admins(users_df) <= 1:
+        return False, "마지막 남은 관리자 계정은 강퇴할 수 없습니다.", empty_res
+
+    # 1) 대상 회원의 Strava 원격 연동 해제 시도 및 토큰·활동 기록 영구 삭제
+    strava_res = disconnect_strava_and_delete_user_data(
+        tokens_ws=worksheets["tokens"],
+        activities_ws=worksheets["activities"],
+        user_id=target_uid,
+    )
+
+    # 2) users 시트에서 대상 회원 행 삭제
+    user_rows = _find_all_row_indices_by_value(users_ws, "user_id", target_uid)
+    deleted_users = _delete_worksheet_rows_safely(users_ws, user_rows)
+
+    result = {
+        "deleted_users": deleted_users,
+        "deleted_tokens": strava_res["deleted_tokens"],
+        "deleted_activities": strava_res["deleted_activities"],
+        "deauthorized_remote": strava_res["deauthorized_remote"],
+    }
+    msg = (
+        f"`{target_session['username']}` ({target_session['nickname']}) 회원을 강퇴 처리했습니다. "
+        f"(계정 {deleted_users}건, 토큰 {result['deleted_tokens']}건, 활동 기록 {result['deleted_activities']}건 삭제)"
+    )
+    return True, msg, result
+
+
+# ---------------------------------------------------------------------------
 # Strava OAuth 연동, 토큰 Upsert/자동 갱신 및 활동 동기화
 # ---------------------------------------------------------------------------
 
@@ -1755,6 +1981,11 @@ def _render_auth_page(users_ws: Any) -> None:
     st.title("🚴 지인용 Strava 라이딩 분석")
     st.caption("회원별 데이터가 완전 격리되며, 모든 라이딩 지표는 외부 AI 없이 로컬 Python으로만 계산됩니다.")
 
+    if st.session_state.get("flash_success"):
+        st.success(st.session_state.pop("flash_success"))
+    if st.session_state.get("flash_error"):
+        st.error(st.session_state.pop("flash_error"))
+
     login_tab, signup_tab = st.tabs(["로그인", "회원가입"])
 
     with login_tab:
@@ -2452,10 +2683,311 @@ def render_view_logs(
     st.dataframe(display_df, use_container_width=True, hide_index=True)
 
 
+def render_view_admin(
+    worksheets: dict[str, Any],
+    user: dict[str, Any],
+    users_df: pd.DataFrame,
+    raw_activities_df: pd.DataFrame,
+) -> None:
+    """[admin] 🛡️ 관리자 전용 회원 관리 뷰: 가입자 현황, 권한 변경, 비밀번호 초기화, 강퇴."""
+    if not is_admin_user(user):
+        st.error("관리자 권한이 필요한 메뉴입니다.")
+        return
+
+    st.subheader("🛡️ 관리자 · 가입 회원 관리")
+    st.caption(
+        "가입 회원 현황을 확인하고 권한 변경, 임시 비밀번호 재설정, 강퇴(계정 및 연동 데이터 영구 삭제)를 수행할 수 있습니다. "
+        "(비밀번호 해시와 Strava 토큰 등 민감 정보는 노출되지 않습니다.)"
+    )
+
+    if users_df.empty:
+        st.info("가입된 회원이 없습니다.")
+        return
+
+    # 토큰 시트에서는 연동 여부 판별용 user_id 집합만 안전하게 추출
+    tokens_df = read_worksheet_df(worksheets["tokens"], WORKSHEET_SCHEMAS["tokens"])
+    linked_user_ids = (
+        set(tokens_df["user_id"].astype(str).str.strip().tolist())
+        if not tokens_df.empty
+        else set()
+    )
+
+    # 회원별 누적 동기화 활동 건수 집계 (상세 활동/생체 원문 미노출)
+    if not raw_activities_df.empty:
+        activity_counts = (
+            raw_activities_df["user_id"]
+            .astype(str)
+            .str.strip()
+            .value_counts()
+            .to_dict()
+        )
+    else:
+        activity_counts = {}
+
+    configured_admins = get_configured_admin_usernames()
+    member_records: list[dict[str, Any]] = []
+    for _, row in users_df.iterrows():
+        sess = _row_to_user_session(row)
+        uid = sess["user_id"]
+        uname = sess["username"]
+        effective_admin = (sess["role"].lower() == "admin") or (uname.lower() in configured_admins)
+        is_linked = uid in linked_user_ids
+        act_cnt = int(activity_counts.get(uid, 0))
+        member_records.append(
+            {
+                "user_id": uid,
+                "username": uname,
+                "nickname": sess["nickname"],
+                "role_effective": "admin" if effective_admin else "member",
+                "role_label": "👑 관리자" if effective_admin else "일반 회원",
+                "strava_linked": is_linked,
+                "strava_label": "연동됨" if is_linked else "미연동",
+                "activity_count": act_cnt,
+                "ftp_w": round(float(sess["ftp_w"]), 0),
+                "weight_kg": round(float(sess["weight_kg"]), 1),
+                "created_at_kst": _format_kst_datetime(sess["created_at"]),
+            }
+        )
+
+    members_df = pd.DataFrame(member_records)
+    total_members = len(members_df)
+    admin_count = int((members_df["role_effective"] == "admin").sum())
+    normal_count = total_members - admin_count
+    linked_count = int(members_df["strava_linked"].sum())
+    total_activities = int(members_df["activity_count"].sum())
+
+    # 2x2 벤토 KPI 요약
+    render_bento_kpi_2x2(
+        [
+            {
+                "label": "총 가입 회원",
+                "value": f"{total_members}명",
+                "sub": f"관리자 {admin_count}명 · 일반 {normal_count}명",
+                "tone": "info",
+                "accent": "#38BDF8",
+            },
+            {
+                "label": "Strava 연동 회원",
+                "value": f"{linked_count}명",
+                "sub": f"연동률 {(linked_count / total_members * 100.0):.0f}% (미연동 {total_members - linked_count}명)",
+                "tone": "good" if linked_count > 0 else "neutral",
+                "accent": "#22C55E",
+            },
+            {
+                "label": "누적 동기화 활동",
+                "value": f"{total_activities:,}건",
+                "sub": f"회원당 평균 {(total_activities / total_members):.1f}건",
+                "tone": "neutral",
+                "accent": "#A855F7",
+            },
+            {
+                "label": "관리자 보안 상태",
+                "value": "활성",
+                "sub": "본인·마지막 관리자 보호 적용",
+                "tone": "warn",
+                "accent": "#F59E0B",
+            },
+        ]
+    )
+
+    # -----------------------------------------------------------------------
+    # 1. 가입 회원 목록 검색 및 필터 테이블
+    # -----------------------------------------------------------------------
+    st.markdown("#### 📋 가입 회원 목록")
+    f_cols = st.columns([1.8, 1.0, 1.0])
+    search_q = f_cols[0].text_input(
+        "회원 검색 (아이디/닉네임)",
+        placeholder="예: kim, 라이더",
+        key="admin_member_search",
+    ).strip().lower()
+    role_filter = f_cols[1].selectbox(
+        "권한 필터",
+        options=["전체", "관리자", "일반 회원"],
+        key="admin_role_filter",
+    )
+    link_filter = f_cols[2].selectbox(
+        "Strava 연동",
+        options=["전체", "연동됨", "미연동"],
+        key="admin_link_filter",
+    )
+
+    filtered_df = members_df.copy()
+    if search_q:
+        mask_q = (
+            filtered_df["username"].str.lower().str.contains(search_q, na=False, regex=False)
+            | filtered_df["nickname"].str.lower().str.contains(search_q, na=False, regex=False)
+        )
+        filtered_df = filtered_df[mask_q]
+    if role_filter == "관리자":
+        filtered_df = filtered_df[filtered_df["role_effective"] == "admin"]
+    elif role_filter == "일반 회원":
+        filtered_df = filtered_df[filtered_df["role_effective"] != "admin"]
+    if link_filter == "연동됨":
+        filtered_df = filtered_df[filtered_df["strava_linked"]]
+    elif link_filter == "미연동":
+        filtered_df = filtered_df[~filtered_df["strava_linked"]]
+
+    display_members = filtered_df[
+        ["username", "nickname", "role_label", "strava_label", "activity_count", "ftp_w", "weight_kg", "created_at_kst"]
+    ].rename(
+        columns={
+            "username": "아이디",
+            "nickname": "닉네임",
+            "role_label": "권한",
+            "strava_label": "Strava 연동",
+            "activity_count": "활동 수",
+            "ftp_w": "FTP(W)",
+            "weight_kg": "체중(kg)",
+            "created_at_kst": "가입일시(KST)",
+        }
+    )
+    st.dataframe(display_members, use_container_width=True, hide_index=True)
+
+    current_user_id = str(user["user_id"]).strip()
+    all_member_options = [
+        f"{rec['nickname']} (@{rec['username']}) — {rec['role_label']}"
+        for rec in member_records
+    ]
+    option_to_rec = dict(zip(all_member_options, member_records))
+
+    # -----------------------------------------------------------------------
+    # 2. 회원 강퇴 및 데이터 영구 삭제 (2중 안전 확인)
+    # -----------------------------------------------------------------------
+    st.divider()
+    with st.expander("🚫 회원 강퇴 및 데이터 영구 삭제", expanded=True):
+        expel_candidates = [rec for rec in member_records if rec["user_id"] != current_user_id]
+        if not expel_candidates:
+            st.info("강퇴할 수 있는 다른 가입 회원이 없습니다. (본인 계정은 강퇴할 수 없습니다.)")
+        else:
+            expel_labels = [
+                f"{rec['nickname']} (@{rec['username']}) · {rec['role_label']} · 활동 {rec['activity_count']}건"
+                for rec in expel_candidates
+            ]
+            expel_map = dict(zip(expel_labels, expel_candidates))
+            selected_expel_label = st.selectbox(
+                "강퇴 대상 회원 선택",
+                options=expel_labels,
+                key="admin_expel_target_select",
+            )
+            target_rec = expel_map[selected_expel_label]
+
+            st.warning(
+                f"**주의**: `{target_rec['username']}` ({target_rec['nickname']}) 회원을 강퇴하면 "
+                f"계정(`users`), Strava OAuth 토큰(`tokens`, 원격 해제 시도), "
+                f"동기화된 라이딩 활동 {target_rec['activity_count']}건(`activities`)이 모두 영구 삭제되며 복구할 수 없습니다."
+            )
+
+            target_uid_key = target_rec["user_id"]
+            confirm_expel_check = st.checkbox(
+                f"`{target_rec['username']}` 회원의 계정 및 모든 저장 데이터를 영구 삭제하는 데 동의합니다.",
+                key=f"admin_expel_confirm_checkbox_{target_uid_key}",
+            )
+            confirm_username_input = st.text_input(
+                f"2중 확인: 삭제를 진행하려면 대상 아이디 `{target_rec['username']}`을(를) 정확히 입력하세요.",
+                placeholder=target_rec["username"],
+                key=f"admin_expel_confirm_username_{target_uid_key}",
+            ).strip().lower()
+
+            can_expel = confirm_expel_check and (confirm_username_input == target_rec["username"].lower())
+            if st.button(
+                f"🚫 {target_rec['nickname']} (@{target_rec['username']}) 영구 강퇴 실행",
+                type="primary",
+                use_container_width=True,
+                disabled=not can_expel,
+                key="admin_expel_submit_btn",
+            ):
+                with st.spinner("회원 계정 및 연동 데이터를 영구 삭제하는 중..."):
+                    ok, msg, _ = admin_expel_user(
+                        worksheets=worksheets,
+                        actor_user_id=current_user_id,
+                        target_user_id=target_rec["user_id"],
+                    )
+                if ok:
+                    st.session_state["flash_success"] = msg
+                else:
+                    st.session_state["flash_error"] = msg
+                st.rerun()
+
+    # -----------------------------------------------------------------------
+    # 3. 회원 권한 변경 (관리자 승격 / 일반 회원 전환)
+    # -----------------------------------------------------------------------
+    with st.expander("👑 회원 권한 변경 (관리자 지정 / 해제)", expanded=False):
+        selected_role_label = st.selectbox(
+            "권한 변경 대상 회원",
+            options=all_member_options,
+            key="admin_role_target_select",
+        )
+        role_target = option_to_rec[selected_role_label]
+        new_role_choice = st.radio(
+            "변경할 권한",
+            options=["member", "admin"],
+            index=1 if role_target["role_effective"] == "admin" else 0,
+            format_func=lambda r: "👑 관리자 (admin)" if r == "admin" else "일반 회원 (member)",
+            horizontal=True,
+            key="admin_role_new_value",
+        )
+        if st.button("권한 변경 저장", use_container_width=True, key="admin_role_submit_btn"):
+            ok, msg = admin_update_user_role(
+                users_ws=worksheets["users"],
+                actor_user_id=current_user_id,
+                target_user_id=role_target["user_id"],
+                new_role=new_role_choice,
+            )
+            if ok:
+                st.session_state["flash_success"] = msg
+            else:
+                st.session_state["flash_error"] = msg
+            st.rerun()
+
+    # -----------------------------------------------------------------------
+    # 4. 회원 임시 비밀번호 재설정
+    # -----------------------------------------------------------------------
+    with st.expander("🔑 회원 임시 비밀번호 재설정", expanded=False):
+        with st.form("admin_reset_password_form", clear_on_submit=True):
+            selected_pw_label = st.selectbox(
+                "비밀번호 재설정 대상 회원",
+                options=all_member_options,
+                key="admin_pw_target_select",
+            )
+            pw_target = option_to_rec[selected_pw_label]
+            temp_pw = st.text_input("새 임시 비밀번호 (8자 이상)", type="password")
+            temp_pw_confirm = st.text_input("새 임시 비밀번호 확인", type="password")
+            submitted_pw = st.form_submit_button("임시 비밀번호 적용", use_container_width=True)
+            if submitted_pw:
+                if temp_pw != temp_pw_confirm:
+                    st.error("입력한 두 비밀번호가 일치하지 않습니다.")
+                else:
+                    ok, msg = admin_reset_user_password(
+                        users_ws=worksheets["users"],
+                        actor_user_id=current_user_id,
+                        target_user_id=pw_target["user_id"],
+                        new_password=temp_pw,
+                    )
+                    if ok:
+                        st.session_state["flash_success"] = msg
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
+
 def _render_dashboard(worksheets: dict[str, Any]) -> None:
     """로그인한 회원의 단일 뷰(Single-View) 모바일 퍼스트 대시보드를 렌더링한다."""
-    user = st.session_state["user"]
-    current_user_id = user["user_id"]
+    session_user = st.session_state["user"]
+    current_user_id = str(session_user["user_id"]).strip()
+
+    # 실시간 users 시트 동기화: 강퇴된 계정은 즉시 세션 종료, role 변경 시 즉시 반영
+    users_df = read_worksheet_df(worksheets["users"], WORKSHEET_SCHEMAS["users"])
+    latest_user = _sync_session_user_from_df(users_df, current_user_id)
+    if latest_user is None:
+        st.session_state.pop("user", None)
+        st.session_state.pop("active_app_view", None)
+        st.session_state["flash_error"] = "계정이 존재하지 않거나 관리자에 의해 이용이 종료되었습니다."
+        st.rerun()
+
+    st.session_state["user"] = latest_user
+    user = latest_user
+    is_admin = is_admin_user(user)
+
     current_weight = float(user.get("weight_kg", 77.9) or 77.9)
     current_target_weight = float(user.get("target_weight_kg") or current_weight)
     if current_target_weight <= 0.0:
@@ -2494,9 +3026,11 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
     # 사이드바: Strava 연동·동기화·삭제·설정 점검 / 프로필 수정 / 로그아웃
     # -----------------------------------------------------------------------
     with st.sidebar:
-        st.header(f"👋 {user['nickname']}님")
+        role_badge = " 👑" if is_admin else ""
+        st.header(f"👋 {user['nickname']}님{role_badge}")
         st.caption(
             f"아이디: `{user['username']}` | "
+            f"권한: **{'관리자' if is_admin else '회원'}** | "
             f"FTP: **{float(user.get('ftp_w', 225.0)):.0f}W** | "
             f"체중: **{current_weight:.1f}kg**"
         )
@@ -2641,6 +3175,14 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
         ),
     }
 
+    if is_admin:
+        view_handlers["admin"] = lambda: render_view_admin(
+            worksheets=worksheets,
+            user=user,
+            users_df=users_df,
+            raw_activities_df=raw_activities_df,
+        )
+
     render_app_shell(
         view_handlers=view_handlers,
         rider_name=str(user.get("nickname") or user.get("username") or "라이더"),
@@ -2648,6 +3190,7 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
         weight_kg=current_weight,
         target_weight_kg=current_target_weight,
         bike_weight_kg=bike_weight_kg,
+        is_admin=is_admin,
     )
 
     _render_privacy_and_strava_footer()

@@ -25,6 +25,8 @@ NAV_ITEMS: list[dict[str, str]] = [
     {"key": "logs", "label": "🚴 라이딩 로그"},
 ]
 
+ADMIN_NAV_ITEM: dict[str, str] = {"key": "admin", "label": "🛡️ 회원 관리 (관리자)"}
+
 TONE_STYLES: dict[str, tuple[str, str]] = {
     "good": ("#22C55E", "rgba(34, 197, 94, 0.14)"),
     "warn": ("#F59E0B", "rgba(245, 158, 11, 0.14)"),
@@ -104,6 +106,11 @@ def inject_app_shell_css() -> None:
     background: rgba(56, 189, 248, 0.14);
     border: 1px solid rgba(56, 189, 248, 0.35);
     color: #E0F2FE;
+}
+.app-shell-pill-admin {
+    background: rgba(245, 158, 11, 0.18);
+    border: 1px solid rgba(251, 191, 36, 0.55);
+    color: #FEF3C7;
 }
 
 /* 세그먼트 네비게이션 버튼 (Primary: 활성 / Secondary: 비활성) */
@@ -216,9 +223,11 @@ div[data-testid="stButton"] > button[data-testid="stBaseButton-secondary"]:hover
 # ---------------------------------------------------------------------------
 
 
-def render_segmented_nav() -> str:
-    """3열 x 2행(총 6개) 버튼 그리드를 렌더링하고 현재 활성 뷰 키를 반환한다."""
+def render_segmented_nav(is_admin: bool = False) -> str:
+    """3열 x 2행(총 6개) 버튼 그리드(관리자는 하단 전용 메뉴 포함)를 렌더링하고 현재 활성 뷰 키를 반환한다."""
     valid_keys = {item["key"] for item in NAV_ITEMS}
+    if is_admin:
+        valid_keys.add(ADMIN_NAV_ITEM["key"])
     if "active_app_view" not in st.session_state or str(st.session_state["active_app_view"]) not in valid_keys:
         st.session_state["active_app_view"] = "home"
     current_view = str(st.session_state["active_app_view"])
@@ -239,6 +248,20 @@ def render_segmented_nav() -> str:
                     if not is_active:
                         st.session_state["active_app_view"] = key
                         st.rerun()
+
+    # 관리자 전용 회원 관리 메뉴 버튼 (일반 회원에게는 미노출)
+    if is_admin:
+        admin_key = ADMIN_NAV_ITEM["key"]
+        is_admin_active = current_view == admin_key
+        if st.button(
+            ADMIN_NAV_ITEM["label"],
+            key=f"nav_btn_{admin_key}",
+            type="primary" if is_admin_active else "secondary",
+            use_container_width=True,
+        ):
+            if not is_admin_active:
+                st.session_state["active_app_view"] = admin_key
+                st.rerun()
 
     return str(st.session_state.get("active_app_view", "home"))
 
@@ -292,6 +315,7 @@ def render_app_shell(
     weight_kg: float,
     target_weight_kg: float | None = None,
     bike_weight_kg: float = 7.4,
+    is_admin: bool = False,
 ) -> str:
     """상단 프로필 헤더 + 3x2 세그먼트 버튼을 렌더링하고, 선택된 단일 뷰 핸들러 1개만 실행한다."""
     inject_app_shell_css()
@@ -301,6 +325,11 @@ def render_app_shell(
     wpk = safe_ftp / safe_weight
     safe_name = html.escape(str(rider_name or "라이더"))
 
+    admin_pill = (
+        "<span class='app-shell-pill app-shell-pill-admin'>👑 관리자</span>"
+        if is_admin
+        else ""
+    )
     target_pill = (
         f"<span class='app-shell-pill'>목표 {float(target_weight_kg):.1f}kg</span>"
         if target_weight_kg and float(target_weight_kg) > 0
@@ -312,6 +341,7 @@ def render_app_shell(
 <div class="app-shell-header">
   <div class="app-shell-title">🚴 {safe_name}의 라이딩 분석 앱</div>
   <div class="app-shell-meta">
+    {admin_pill}
     <span class="app-shell-pill">FTP {safe_ftp:.0f}W</span>
     <span class="app-shell-pill">{safe_weight:.1f}kg · {wpk:.2f} W/kg</span>
     {target_pill}
@@ -322,7 +352,11 @@ def render_app_shell(
         unsafe_allow_html=True,
     )
 
-    active_key = render_segmented_nav()
+    active_key = render_segmented_nav(is_admin=is_admin)
+    if active_key == ADMIN_NAV_ITEM["key"] and not is_admin:
+        active_key = "home"
+        st.session_state["active_app_view"] = "home"
+
     st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
 
     handler = view_handlers.get(active_key) or view_handlers.get("home")
