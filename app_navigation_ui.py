@@ -1,0 +1,313 @@
+"""모바일 퍼스트 단일 뷰(Single-View) 네비게이션 및 벤토 KPI 셸 모듈.
+
+- st.tabs() 없이 3x2 세그먼트 버튼 그리드와 st.session_state["active_app_view"]로
+  선택된 단일 뷰 함수 1개만 렌더링한다.
+- 모바일과 PC 모두에서 2x2 벤토 KPI 카드 그리드(.bento-grid-2x2)를 유지한다.
+"""
+
+from __future__ import annotations
+
+import html
+from typing import Any, Callable
+
+import streamlit as st
+
+# ---------------------------------------------------------------------------
+# 네비게이션 메뉴 정의 (3열 x 2행 = 6개 뷰)
+# ---------------------------------------------------------------------------
+
+NAV_ITEMS: list[dict[str, str]] = [
+    {"key": "home", "label": "🏠 홈 요약"},
+    {"key": "power", "label": "⚡ 파워 프로파일"},
+    {"key": "load", "label": "📈 체력 & 폼"},
+    {"key": "sim", "label": "🎯 W/kg 시뮬레이터"},
+    {"key": "zones", "label": "🔥 훈련 처방 & 존"},
+    {"key": "logs", "label": "🚴 라이딩 로그"},
+]
+
+TONE_STYLES: dict[str, tuple[str, str]] = {
+    "good": ("#22C55E", "rgba(34, 197, 94, 0.14)"),
+    "warn": ("#F59E0B", "rgba(245, 158, 11, 0.14)"),
+    "danger": ("#EF4444", "rgba(239, 68, 68, 0.16)"),
+    "info": ("#38BDF8", "rgba(56, 189, 248, 0.14)"),
+    "neutral": ("#94A3B8", "rgba(148, 163, 184, 0.12)"),
+}
+
+
+# ---------------------------------------------------------------------------
+# 1. 전역 앱 셸 CSS 주입
+# ---------------------------------------------------------------------------
+
+
+def inject_app_shell_css() -> None:
+    """컴팩트 레이아웃, 세그먼트 버튼(primary/secondary), 2x2 벤토 그리드 CSS를 주입한다."""
+    st.markdown(
+        """
+<style>
+/* 컴팩트 메인 컨테이너 여백 */
+.block-container {
+    padding-top: 1.15rem !important;
+    padding-bottom: 1.8rem !important;
+    padding-left: 1rem !important;
+    padding-right: 1rem !important;
+    max-width: 1120px !important;
+}
+
+/* 상단 컴팩트 라이더 프로필 헤더 바 */
+.app-shell-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 12px 16px;
+    margin-bottom: 10px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
+    border: 1px solid #334155;
+    color: #F8FAFC;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.22);
+}
+.app-shell-title {
+    font-size: 1.05rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: #F8FAFC;
+}
+.app-shell-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+.app-shell-pill {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    color: #E0F2FE;
+}
+
+/* 세그먼트 네비게이션 버튼 (Primary: 활성 / Secondary: 비활성) */
+div[data-testid="stButton"] > button[kind="primary"],
+div[data-testid="stButton"] > button[data-testid="stBaseButton-primary"] {
+    background: linear-gradient(135deg, #2563EB 0%, #0EA5E9 100%) !important;
+    color: #FFFFFF !important;
+    border: 1px solid rgba(125, 211, 252, 0.85) !important;
+    border-radius: 12px !important;
+    font-weight: 700 !important;
+    font-size: 0.88rem !important;
+    padding: 0.55rem 0.5rem !important;
+    min-height: 2.7rem !important;
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.5), 0 4px 14px rgba(14, 165, 233, 0.38) !important;
+    transition: all 0.16s ease !important;
+}
+div[data-testid="stButton"] > button[kind="secondary"],
+div[data-testid="stButton"] > button[data-testid="stBaseButton-secondary"] {
+    background: #1E293B !important;
+    color: #E2E8F0 !important;
+    border: 1px solid #334155 !important;
+    border-radius: 12px !important;
+    font-weight: 600 !important;
+    font-size: 0.86rem !important;
+    padding: 0.55rem 0.5rem !important;
+    min-height: 2.7rem !important;
+    box-shadow: none !important;
+    transition: all 0.16s ease !important;
+}
+div[data-testid="stButton"] > button[kind="secondary"]:hover,
+div[data-testid="stButton"] > button[data-testid="stBaseButton-secondary"]:hover {
+    background: #273449 !important;
+    border-color: #38BDF8 !important;
+    color: #FFFFFF !important;
+}
+
+/* 2x2 바둑판 벤토 KPI 카드 그리드 (모바일·PC 공통 2열 유지) */
+.bento-grid-2x2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin: 8px 0 14px 0;
+}
+.bento-card {
+    position: relative;
+    padding: 14px 14px 12px 14px;
+    border-radius: 14px;
+    background: linear-gradient(180deg, #1E293B 0%, #0F172A 100%);
+    border: 1px solid #334155;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
+    overflow: hidden;
+}
+.bento-card-accent {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+}
+.bento-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #94A3B8;
+    margin-bottom: 4px;
+    letter-spacing: -0.01em;
+}
+.bento-value {
+    font-size: 1.45rem;
+    font-weight: 800;
+    color: #F8FAFC;
+    line-height: 1.2;
+    margin-bottom: 6px;
+    word-break: keep-all;
+}
+.bento-sub {
+    display: inline-block;
+    font-size: 0.74rem;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    line-height: 1.35;
+}
+
+/* 모바일(좁은 화면)에서도 폰트와 패딩을 컴팩트하게 조정 */
+@media (max-width: 640px) {
+    .block-container {
+        padding-top: 0.8rem !important;
+        padding-left: 0.65rem !important;
+        padding-right: 0.65rem !important;
+    }
+    .bento-value {
+        font-size: 1.22rem;
+    }
+    .bento-card {
+        padding: 11px 11px 10px 11px;
+    }
+}
+</style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2. 3x2 세그먼트 네비게이션 버튼 그리드
+# ---------------------------------------------------------------------------
+
+
+def render_segmented_nav() -> str:
+    """3열 x 2행(총 6개) 버튼 그리드를 렌더링하고 현재 활성 뷰 키를 반환한다."""
+    valid_keys = {item["key"] for item in NAV_ITEMS}
+    if "active_app_view" not in st.session_state or str(st.session_state["active_app_view"]) not in valid_keys:
+        st.session_state["active_app_view"] = "home"
+    current_view = str(st.session_state["active_app_view"])
+
+    # 1행 (home, power, load) / 2행 (sim, zones, logs)
+    for row_start in (0, 3):
+        cols = st.columns(3, gap="small")
+        for idx, item in enumerate(NAV_ITEMS[row_start : row_start + 3]):
+            key = item["key"]
+            is_active = current_view == key
+            with cols[idx]:
+                if st.button(
+                    item["label"],
+                    key=f"nav_btn_{key}",
+                    type="primary" if is_active else "secondary",
+                    use_container_width=True,
+                ):
+                    if not is_active:
+                        st.session_state["active_app_view"] = key
+                        st.rerun()
+
+    return str(st.session_state.get("active_app_view", "home"))
+
+
+# ---------------------------------------------------------------------------
+# 3. 2x2 벤토 KPI 카드 그리드
+# ---------------------------------------------------------------------------
+
+
+def render_bento_kpi_2x2(cards: list[dict[str, Any]]) -> None:
+    """4개의 KPI 딕셔너리(label, value, sub, tone, accent)를 2x2 바둑판 그리드로 렌더링한다."""
+    if not cards:
+        return
+
+    card_html_parts: list[str] = []
+    for card in cards[:4]:
+        label = html.escape(str(card.get("label", "")))
+        value = html.escape(str(card.get("value", "-")))
+        sub = html.escape(str(card.get("sub", "")))
+        tone = str(card.get("tone", "neutral")).lower()
+        tone_fg, tone_bg = TONE_STYLES.get(tone, TONE_STYLES["neutral"])
+        accent = html.escape(str(card.get("accent") or tone_fg))
+
+        sub_html = (
+            f"<div class='bento-sub' style='color:{tone_fg}; background:{tone_bg};'>{sub}</div>"
+            if sub
+            else ""
+        )
+        card_html_parts.append(
+            f"<div class='bento-card'>"
+            f"  <div class='bento-card-accent' style='background:{accent};'></div>"
+            f"  <div class='bento-label'>{label}</div>"
+            f"  <div class='bento-value'>{value}</div>"
+            f"  {sub_html}"
+            f"</div>"
+        )
+
+    grid_html = f"<div class='bento-grid-2x2'>{''.join(card_html_parts)}</div>"
+    st.markdown(grid_html, unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
+# 4. 단일 뷰 앱 셸 오케스트레이터
+# ---------------------------------------------------------------------------
+
+
+def render_app_shell(
+    view_handlers: dict[str, Callable[[], None]],
+    rider_name: str,
+    ftp: float,
+    weight_kg: float,
+    target_weight_kg: float | None = None,
+    bike_weight_kg: float = 7.4,
+) -> str:
+    """상단 프로필 헤더 + 3x2 세그먼트 버튼을 렌더링하고, 선택된 단일 뷰 핸들러 1개만 실행한다."""
+    inject_app_shell_css()
+
+    safe_ftp = float(ftp) if ftp and float(ftp) > 0 else 225.0
+    safe_weight = float(weight_kg) if weight_kg and float(weight_kg) > 0 else 77.9
+    wpk = safe_ftp / safe_weight
+    safe_name = html.escape(str(rider_name or "라이더"))
+
+    target_pill = (
+        f"<span class='app-shell-pill'>목표 {float(target_weight_kg):.1f}kg</span>"
+        if target_weight_kg and float(target_weight_kg) > 0
+        else ""
+    )
+
+    st.markdown(
+        f"""
+<div class="app-shell-header">
+  <div class="app-shell-title">🚴 {safe_name}의 라이딩 분석 앱</div>
+  <div class="app-shell-meta">
+    <span class="app-shell-pill">FTP {safe_ftp:.0f}W</span>
+    <span class="app-shell-pill">{safe_weight:.1f}kg · {wpk:.2f} W/kg</span>
+    {target_pill}
+    <span class="app-shell-pill">자전거 {float(bike_weight_kg):.1f}kg</span>
+  </div>
+</div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    active_key = render_segmented_nav()
+    st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+
+    handler = view_handlers.get(active_key) or view_handlers.get("home")
+    if callable(handler):
+        handler()
+
+    return active_key
