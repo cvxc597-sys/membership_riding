@@ -44,24 +44,28 @@ def inject_app_shell_css() -> None:
     st.markdown(
         """
 <style>
-/* 컴팩트 메인 컨테이너 여백 */
+/* 컴팩트 메인 컨테이너 여백 (Streamlit 상단 툴바와 겹치지 않도록 2.5rem 이상 확보) */
 .block-container {
-    padding-top: 1.15rem !important;
+    padding-top: 3.25rem !important;
     padding-bottom: 1.8rem !important;
     padding-left: 1rem !important;
     padding-right: 1rem !important;
     max-width: 1120px !important;
 }
 
-/* 상단 컴팩트 라이더 프로필 헤더 바 */
+/* 상단 컴팩트 라이더 프로필 헤더 바 (고정 높이·overflow 잘림 방지 + 자연스러운 줄바꿈) */
 .app-shell-header {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 12px 16px;
-    margin-bottom: 10px;
+    gap: 10px 14px;
+    height: auto !important;
+    min-height: auto !important;
+    overflow: visible !important;
+    padding: 14px 16px;
+    margin-top: 4px;
+    margin-bottom: 12px;
     border-radius: 14px;
     background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
     border: 1px solid #334155;
@@ -71,21 +75,32 @@ def inject_app_shell_css() -> None:
 .app-shell-title {
     font-size: 1.05rem;
     font-weight: 800;
+    line-height: 1.35;
     letter-spacing: -0.02em;
     color: #F8FAFC;
+    min-width: 0;
+    max-width: 100%;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
 }
 .app-shell-meta {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 6px 8px;
     align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    overflow: visible !important;
 }
 .app-shell-pill {
-    display: inline-block;
-    padding: 3px 9px;
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
     border-radius: 999px;
     font-size: 0.78rem;
     font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
     background: rgba(56, 189, 248, 0.14);
     border: 1px solid rgba(56, 189, 248, 0.35);
     color: #E0F2FE;
@@ -172,12 +187,16 @@ div[data-testid="stButton"] > button[data-testid="stBaseButton-secondary"]:hover
     line-height: 1.35;
 }
 
-/* 모바일(좁은 화면)에서도 폰트와 패딩을 컴팩트하게 조정 */
+/* 모바일(좁은 화면)에서도 상단 여백 2.5rem 이상 유지 및 자연스러운 줄바꿈 */
 @media (max-width: 640px) {
     .block-container {
-        padding-top: 0.8rem !important;
+        padding-top: 3.0rem !important;
         padding-left: 0.65rem !important;
         padding-right: 0.65rem !important;
+    }
+    .app-shell-header {
+        padding: 12px 13px;
+        gap: 8px 10px;
     }
     .bento-value {
         font-size: 1.22rem;
