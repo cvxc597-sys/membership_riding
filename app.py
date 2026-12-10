@@ -25,6 +25,7 @@ import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 from google.oauth2.service_account import Credentials
 
 import analytics_engine as ae
@@ -2638,9 +2639,46 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
 def main() -> None:
     """Streamlit 애플리케이션 진입점."""
     st.set_page_config(
-        page_title="지인용 Strava 라이딩 분석",
-        page_icon="🚴",
+        page_title="멤버쉽 라이딩 분석",
+        page_icon="icon.png",
         layout="wide",
+    )
+
+    # 모바일 홈 화면 바로가기 커스텀 아이콘 동적 주입 (캐시 방지 쿼리 포함)
+    icon_url = "https://raw.githubusercontent.com/cvxc597-sys/membership_riding/main/icon.png?v=1"
+    components.html(
+        f"""
+        <script>
+            (function () {{
+                try {{
+                    const parentHead = window.parent.document.head;
+                    if (!parentHead) return;
+
+                    // 기존 아이콘 관련 link 태그 제거
+                    parentHead.querySelectorAll('link[rel*="icon"]').forEach(function (el) {{
+                        el.remove();
+                    }});
+
+                    // iOS 홈 화면 추가용 apple-touch-icon 태그 삽입
+                    const appleTouchIcon = window.parent.document.createElement("link");
+                    appleTouchIcon.rel = "apple-touch-icon";
+                    appleTouchIcon.href = "{icon_url}";
+                    parentHead.appendChild(appleTouchIcon);
+
+                    // 일반 브라우저 및 Android 홈 화면용 icon 태그 삽입
+                    const standardIcon = window.parent.document.createElement("link");
+                    standardIcon.rel = "icon";
+                    standardIcon.type = "image/png";
+                    standardIcon.href = "{icon_url}";
+                    parentHead.appendChild(standardIcon);
+                }} catch (err) {{
+                    console.warn("모바일 아이콘 태그 주입 실패:", err);
+                }}
+            }})();
+        </script>
+        """,
+        height=0,
+        width=0,
     )
 
     secrets_ok, secrets_err = _validate_secrets()
