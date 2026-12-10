@@ -2645,7 +2645,7 @@ def main() -> None:
     )
 
     # 모바일 홈 화면 바로가기 커스텀 아이콘 동적 주입 (캐시 방지 쿼리 포함)
-    icon_url = "https://raw.githubusercontent.com/cvxc597-sys/membership_riding/main/icon.png?v=1"
+    icon_url = "https://raw.githubusercontent.com/cvxc597-sys/membership_riding/main/icon.png?v=2"
     components.html(
         f"""
         <script>
