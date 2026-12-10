@@ -419,7 +419,7 @@ def render_wkg_simulator(
                 st.button(
                     f"목표 {preset_val:.1f} W/kg",
                     key=f"btn_preset_wpk_{preset_val:.1f}",
-                    use_container_width=True,
+                    width="stretch",
                     on_click=_apply_wpk_preset,
                     args=(preset_val,),
                 )
@@ -427,7 +427,7 @@ def render_wkg_simulator(
             st.button(
                 "🔄 기본값 복원",
                 key="btn_reset_wkg_simulator",
-                use_container_width=True,
+                width="stretch",
                 on_click=_reset_simulator_to_profile,
                 args=(safe_default_goal_weight, safe_cur_ftp),
             )
@@ -561,7 +561,7 @@ def render_wkg_simulator(
         target_ftp=target_ftp,
         target_weight=target_weight,
     )
-    st.plotly_chart(power_curve_fig, use_container_width=True)
+    st.plotly_chart(power_curve_fig, width="stretch")
 
     # -----------------------------------------------------------------------
     # 5. 동적 훈련 처방 카드 & Coggan 7존 + Sweet Spot 비교표
@@ -585,4 +585,4 @@ def render_wkg_simulator(
         target_ftp=target_ftp,
         target_weight=target_weight,
     )
-    st.dataframe(zone_compare_df, use_container_width=True, hide_index=True)
+    st.dataframe(zone_compare_df, width="stretch", hide_index=True)

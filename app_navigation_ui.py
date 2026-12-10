@@ -243,7 +243,7 @@ def render_segmented_nav(is_admin: bool = False) -> str:
                     item["label"],
                     key=f"nav_btn_{key}",
                     type="primary" if is_active else "secondary",
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     if not is_active:
                         st.session_state["active_app_view"] = key
@@ -257,7 +257,7 @@ def render_segmented_nav(is_admin: bool = False) -> str:
             ADMIN_NAV_ITEM["label"],
             key=f"nav_btn_{admin_key}",
             type="primary" if is_admin_active else "secondary",
-            use_container_width=True,
+            width="stretch",
         ):
             if not is_admin_active:
                 st.session_state["active_app_view"] = admin_key

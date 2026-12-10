@@ -25,8 +25,9 @@ import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
-import streamlit.components.v1 as components
 from google.oauth2.service_account import Credentials
+from gspread.exceptions import APIError
+from gspread.http_client import HTTPClient
 
 import analytics_engine as ae
 from app_navigation_ui import render_app_shell, render_bento_kpi_2x2
@@ -245,6 +246,83 @@ def ensure_worksheets(spreadsheet: Any) -> dict[str, Any]:
     return worksheets
 
 
+class ResilientSheetsHTTPClient(HTTPClient):
+    """Google Sheets 429 할당량 초과 및 5xx/일시 네트워크 오류 시 스레드 안전하게 지수 백오프 재시도한다."""
+
+    MAX_RETRIES: int = 4
+    BASE_DELAY_SEC: float = 1.0
+    MAX_DELAY_SEC: float = 12.0
+
+    def request(self, *args: Any, **kwargs: Any) -> Any:
+        last_err: Exception | None = None
+        for attempt in range(self.MAX_RETRIES + 1):
+            try:
+                return super().request(*args, **kwargs)
+            except APIError as err:
+                last_err = err
+                code = int(getattr(err, "code", 0) or 0)
+                is_retryable = code in {408, 429} or code >= 500
+                if not is_retryable or attempt >= self.MAX_RETRIES:
+                    raise
+                delay = min(self.BASE_DELAY_SEC * (2**attempt), self.MAX_DELAY_SEC)
+                jitter = secrets.randbelow(300) / 1000.0
+                time.sleep(delay + jitter)
+            except requests.RequestException as err:
+                last_err = err
+                if attempt >= self.MAX_RETRIES:
+                    raise
+                delay = min(self.BASE_DELAY_SEC * (2**attempt), self.MAX_DELAY_SEC)
+                jitter = secrets.randbelow(300) / 1000.0
+                time.sleep(delay + jitter)
+        if last_err is not None:
+            raise last_err
+        return super().request(*args, **kwargs)
+
+
+def _format_friendly_operational_error(exc: Exception) -> str:
+    """Google Sheets·Strava API 및 네트워크 예외를 사용자 친화적인 한국어 안내 문구로 변환한다."""
+    if isinstance(exc, APIError):
+        code = int(getattr(exc, "code", 0) or 0)
+        if code == 429:
+            return (
+                "접속이 일시적으로 집중되어 Google Sheets 조회 한도(분당 할당량)에 도달했습니다. "
+                "약 10~20초 후 다시 시도해 주세요."
+            )
+        if code in {401, 403}:
+            return (
+                "Google Sheets 접근 권한을 확인할 수 없습니다. "
+                "서비스 계정 이메일(`client_email`)에 스프레드시트 편집 권한이 공유되어 있는지 확인해 주세요."
+            )
+        if code >= 500:
+            return "Google Sheets 서버가 일시적으로 응답하지 않습니다. 잠시 후 다시 시도해 주세요."
+
+    if isinstance(exc, requests.HTTPError) and getattr(exc, "response", None) is not None:
+        status_code = int(exc.response.status_code)
+        req_url = str(getattr(exc.response, "url", "") or "")
+        if "strava.com" in req_url:
+            if status_code in {400, 401}:
+                return (
+                    "Strava 인증 토큰이 만료되었거나 연동이 해제되었습니다. "
+                    "**Connect with Strava (다시 연동)** 버튼을 눌러 재연동해 주세요."
+                )
+            if status_code == 403:
+                return (
+                    "Strava 권한 범위(활동 읽기 권한)가 부족하거나 앱 연동 인원 한도에 도달했습니다. "
+                    "활동 읽기 권한 체크 후 다시 연동해 주세요."
+                )
+            if status_code == 429:
+                return "Strava API 요청 한도(15분 할당량)에 일시 도달했습니다. 약 15분 후 다시 동기화해 주세요."
+            if status_code >= 500:
+                return "Strava 서버가 일시적으로 불안정합니다. 잠시 후 다시 시도해 주세요."
+
+    if isinstance(exc, requests.Timeout):
+        return "외부 서버 응답 시간이 초과되었습니다. 네트워크 상태를 확인한 뒤 잠시 후 다시 시도해 주세요."
+    if isinstance(exc, requests.ConnectionError):
+        return "네트워크 연결이 일시적으로 불안정합니다. 잠시 후 다시 시도해 주세요."
+
+    return str(exc)
+
+
 @st.cache_resource(show_spinner=False)
 def get_spreadsheet_and_worksheets() -> tuple[Any, dict[str, Any]]:
     """Streamlit secrets 기반 서비스 계정으로 Google Sheets에 연결하고 시트를 초기화한다."""
@@ -255,14 +333,24 @@ def get_spreadsheet_and_worksheets() -> tuple[Any, dict[str, Any]]:
         service_account_info,
         scopes=GOOGLE_SCOPES,
     )
-    client = gspread.authorize(credentials)
+    client = gspread.authorize(credentials, http_client=ResilientSheetsHTTPClient)
     spreadsheet = client.open_by_key(spreadsheet_id)
     worksheets = ensure_worksheets(spreadsheet)
     return spreadsheet, worksheets
 
 
-def read_worksheet_df(worksheet: Any, expected_columns: list[str]) -> pd.DataFrame:
-    """워크시트 전체 데이터를 안전하게 DataFrame으로 읽어온다."""
+def _get_worksheets_with_reconnect() -> tuple[Any, dict[str, Any]]:
+    """캐시된 Sheets 연결에서 예기치 않은 세션 오류가 나면 캐시를 비우고 1회 재연결한다."""
+    try:
+        return get_spreadsheet_and_worksheets()
+    except Exception:
+        if hasattr(get_spreadsheet_and_worksheets, "clear"):
+            get_spreadsheet_and_worksheets.clear()
+        return get_spreadsheet_and_worksheets()
+
+
+def _fetch_worksheet_df_uncached(worksheet: Any, expected_columns: list[str]) -> pd.DataFrame:
+    """캐시를 거치지 않고 워크시트 원본 데이터를 DataFrame으로 직접 읽어온다."""
     values = worksheet.get_all_values()
     if not values or len(values) <= 1:
         return pd.DataFrame(columns=expected_columns)
@@ -283,6 +371,33 @@ def read_worksheet_df(worksheet: Any, expected_columns: list[str]) -> pd.DataFra
         if col not in df.columns:
             df[col] = ""
     return df[expected_columns]
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _read_worksheet_df_cached(
+    _worksheet: Any,
+    sheet_instance_key: str,
+    expected_columns: tuple[str, ...],
+) -> pd.DataFrame:
+    """워크시트 읽기 결과를 30초간 단기 캐싱해 Google Sheets 분당 읽기 할당량(60회) 소모를 방지한다."""
+    _ = sheet_instance_key  # 인스턴스별 고유 캐시 키 구분용
+    return _fetch_worksheet_df_uncached(_worksheet, list(expected_columns))
+
+
+def read_worksheet_df(
+    worksheet: Any,
+    expected_columns: list[str],
+    *,
+    use_cache: bool = True,
+) -> pd.DataFrame:
+    """워크시트 전체 데이터를 안전하게 DataFrame으로 읽어온다(기본 30초 단기 캐시 적용)."""
+    if not use_cache:
+        return _fetch_worksheet_df_uncached(worksheet, expected_columns)
+
+    sheet_title = str(getattr(worksheet, "title", "ws"))
+    sheet_key = f"{sheet_title}:{id(worksheet)}"
+    cached_df = _read_worksheet_df_cached(worksheet, sheet_key, tuple(expected_columns))
+    return cached_df.copy()
 
 
 def _find_row_index_by_value(worksheet: Any, column_name: str, target_value: str) -> int | None:
@@ -386,7 +501,7 @@ def register_user(
     if ftp_w <= 0 or weight_kg <= 0 or actual_target_weight <= 0:
         return False, "FTP(W), 체중(kg), 목표 체중(kg)은 모두 0보다 큰 값이어야 합니다.", None
 
-    users_df = read_worksheet_df(users_ws, WORKSHEET_SCHEMAS["users"])
+    users_df = read_worksheet_df(users_ws, WORKSHEET_SCHEMAS["users"], use_cache=False)
     if not users_df.empty:
         existing_usernames = users_df["username"].astype(str).str.strip().str.lower()
         if (existing_usernames == clean_username).any():
@@ -435,7 +550,7 @@ def authenticate_user(users_ws: Any, username: str, password: str) -> tuple[bool
     if not clean_username or not password:
         return False, "아이디와 비밀번호를 모두 입력해 주세요.", None
 
-    users_df = read_worksheet_df(users_ws, WORKSHEET_SCHEMAS["users"])
+    users_df = read_worksheet_df(users_ws, WORKSHEET_SCHEMAS["users"], use_cache=False)
     if users_df.empty:
         return False, "아이디 또는 비밀번호가 올바르지 않습니다.", None
 
@@ -575,8 +690,8 @@ def load_admin_members_with_strava_cached(
     - tokens 탭에 user_id가 존재하고 refresh_token 또는 access_token이 비어 있지 않으면 '✅ 연동됨',
       없으면 '❌ 미연동'으로 매칭한다.
     """
-    users_df = read_worksheet_df(_users_ws, WORKSHEET_SCHEMAS["users"])
-    tokens_df = read_worksheet_df(_tokens_ws, WORKSHEET_SCHEMAS["tokens"])
+    users_df = read_worksheet_df(_users_ws, WORKSHEET_SCHEMAS["users"], use_cache=False)
+    tokens_df = read_worksheet_df(_tokens_ws, WORKSHEET_SCHEMAS["tokens"], use_cache=False)
     linked_user_ids = build_strava_linked_user_ids(tokens_df)
 
     if users_df.empty:
@@ -625,12 +740,18 @@ def load_admin_members_with_strava_cached(
     return pd.DataFrame(records)
 
 
+def clear_sheets_cache() -> None:
+    """시트 단기 읽기 캐시와 관리자 회원 매칭 캐시를 모두 즉시 초기화한다."""
+    for cached_fn in (_read_worksheet_df_cached, load_admin_members_with_strava_cached):
+        try:
+            cached_fn.clear()
+        except Exception:
+            pass
+
+
 def clear_admin_members_cache() -> None:
-    """관리자 회원 목록 및 Strava 연동 매칭 캐시를 즉시 초기화한다."""
-    try:
-        load_admin_members_with_strava_cached.clear()
-    except Exception:
-        pass
+    """관리자 회원 목록 및 시트 단기 읽기 캐시를 즉시 초기화한다."""
+    clear_sheets_cache()
 
 
 def get_configured_admin_usernames() -> set[str]:
@@ -686,7 +807,7 @@ def _count_total_admins(users_df: pd.DataFrame) -> int:
 
 def _verify_actor_is_admin(users_ws: Any, actor_user_id: str) -> tuple[bool, str, pd.DataFrame]:
     """실행자(actor_user_id)가 실제 users 시트 기준 유효한 관리자인지 재검증한다."""
-    users_df = read_worksheet_df(users_ws, WORKSHEET_SCHEMAS["users"])
+    users_df = read_worksheet_df(users_ws, WORKSHEET_SCHEMAS["users"], use_cache=False)
     actor_session = _sync_session_user_from_df(users_df, actor_user_id)
     if not actor_session:
         return False, "실행자 계정을 확인할 수 없습니다. 다시 로그인해 주세요.", users_df
@@ -1233,7 +1354,7 @@ def sync_strava_activities(
     if token_record is None:
         raise RuntimeError("Strava 계정이 먼저 연동되어야 합니다.")
 
-    existing_df = read_worksheet_df(activities_ws, WORKSHEET_SCHEMAS["activities"])
+    existing_df = read_worksheet_df(activities_ws, WORKSHEET_SCHEMAS["activities"], use_cache=False)
     existing_keys: set[tuple[str, str]] = set()
     if not existing_df.empty:
         existing_keys = set(
@@ -1302,6 +1423,7 @@ def sync_strava_activities(
 
     if new_rows:
         activities_ws.append_rows(new_rows, value_input_option="USER_ENTERED")
+        clear_sheets_cache()
 
     return {
         "fetched": fetched_count,
@@ -2069,7 +2191,7 @@ def _handle_strava_oauth_callback(worksheets: dict[str, Any]) -> None:
         )
         st.session_state["flash_success"] = "Strava 계정 연동이 완료되었습니다! 이제 라이딩 활동을 동기화할 수 있습니다."
     except requests.RequestException as exc:
-        st.session_state["flash_error"] = f"Strava 토큰 발급 중 오류가 발생했습니다: {exc}"
+        st.session_state["flash_error"] = f"Strava 토큰 발급 실패: {_format_friendly_operational_error(exc)}"
     finally:
         st.query_params.clear()
         st.rerun()
@@ -2120,7 +2242,7 @@ def _render_auth_page(users_ws: Any) -> None:
         with st.form("login_form"):
             username = st.text_input("아이디", placeholder="영문 소문자/숫자")
             password = st.text_input("비밀번호", type="password")
-            submitted = st.form_submit_button("로그인", use_container_width=True, type="primary")
+            submitted = st.form_submit_button("로그인", width="stretch", type="primary")
             if submitted:
                 ok, msg, user = authenticate_user(users_ws, username, password)
                 if ok and user:
@@ -2147,7 +2269,7 @@ def _render_auth_page(users_ws: Any) -> None:
             with col_wt:
                 new_weight = st.number_input("체중 (kg) *", min_value=30.0, max_value=180.0, value=68.0, step=0.5)
 
-            signup_submitted = st.form_submit_button("회원가입", use_container_width=True, type="primary")
+            signup_submitted = st.form_submit_button("회원가입", width="stretch", type="primary")
             if signup_submitted:
                 if new_password != confirm_password:
                     st.error("비밀번호와 비밀번호 확인이 일치하지 않습니다.")
@@ -2213,7 +2335,7 @@ def _render_profile_editor_form(
                 value=float(bike_weight_kg),
                 step=0.1,
             )
-        if st.form_submit_button("프로필 저장", use_container_width=True, type="primary"):
+        if st.form_submit_button("프로필 저장", width="stretch", type="primary"):
             st.session_state["bike_weight_kg"] = round(float(edit_bike_weight), 1)
             ok, msg, updated_user = update_user_profile(
                 users_ws=users_ws,
@@ -2427,7 +2549,7 @@ def render_view_power(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
         )
         .properties(height=260)
     )
-    st.altair_chart(prof_chart, use_container_width=True)
+    st.altair_chart(prof_chart, width="stretch")
 
     st.dataframe(
         profile_result["profile_df"][
@@ -2443,7 +2565,7 @@ def render_view_power(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
                 "진단",
             ]
         ],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -2505,7 +2627,7 @@ def render_view_load(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
     )
     zero_rule = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(strokeDash=[4, 4], color="#64748B").encode(y="y:Q")
     danger_rule = alt.Chart(pd.DataFrame({"y": [-30]})).mark_rule(strokeDash=[3, 3], color="#DC2626").encode(y="y:Q")
-    st.altair_chart((base_lines + zero_rule + danger_rule).properties(height=270), use_container_width=True)
+    st.altair_chart((base_lines + zero_rule + danger_rule).properties(height=270), width="stretch")
 
     # 주간(W-SUN) IF 강도 누적 막대 그래프
     if weekly_if["has_data"] and not weekly_if["weekly_df"].empty:
@@ -2545,7 +2667,7 @@ def render_view_load(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
             )
             .properties(height=230)
         )
-        st.altair_chart(stacked_bar, use_container_width=True)
+        st.altair_chart(stacked_bar, width="stretch")
 
 
 def render_view_sim(user: dict[str, Any], bike_weight_kg: float) -> None:
@@ -2647,7 +2769,7 @@ def render_view_zones(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
         st.markdown(f"- {_escape_markdown_tilde(taper['week_minus_1'])}")
 
     st.markdown(f"#### 📋 Coggan 7존 + Sweet Spot 영역표 (FTP {ftp_w:.0f}W / {weight_kg:.1f}kg)")
-    st.dataframe(zones_df, use_container_width=True, hide_index=True)
+    st.dataframe(zones_df, width="stretch", hide_index=True)
 
 
 def render_view_logs(
@@ -2680,7 +2802,7 @@ def render_view_logs(
                 )
             with s_col2:
                 st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-                if st.button("🔄 Strava 라이딩 즉시 동기화", use_container_width=True, type="primary", key="logs_sync_btn"):
+                if st.button("🔄 Strava 라이딩 즉시 동기화", width="stretch", type="primary", key="logs_sync_btn"):
                     with st.spinner("Strava 라이딩 데이터를 불러오는 중..."):
                         try:
                             sync_result = sync_strava_activities(
@@ -2699,10 +2821,10 @@ def render_view_logs(
                             )
                             st.rerun()
                         except Exception as exc:
-                            st.error(f"활동 동기화 실패: {exc}")
+                            st.error(f"활동 동기화 실패: {_format_friendly_operational_error(exc)}")
         else:
             st.warning("아직 Strava 계정이 연동되지 않았습니다. 아래 버튼으로 먼저 연동해 주세요.")
-            st.link_button("🟠 Connect with Strava", auth_url, use_container_width=True, type="primary")
+            st.link_button("🟠 Connect with Strava", auth_url, width="stretch", type="primary")
 
     if user_raw_df is None or user_raw_df.empty:
         st.info("동기화된 라이딩 활동이 없습니다. Strava 연동 후 동기화 버튼을 눌러 주세요.")
@@ -2808,7 +2930,7 @@ def render_view_logs(
             "est_tss": "추정 TSS",
         }
     )
-    st.dataframe(display_df, use_container_width=True, hide_index=True)
+    st.dataframe(display_df, width="stretch", hide_index=True)
 
 
 def render_view_admin(
@@ -2826,7 +2948,7 @@ def render_view_admin(
     with head_col:
         st.subheader("🛡️ 관리자 · 가입 회원 관리")
     with refresh_col:
-        if st.button("🔄 목록 새로고침", use_container_width=True, key="admin_refresh_members_btn"):
+        if st.button("🔄 목록 새로고침", width="stretch", key="admin_refresh_members_btn"):
             clear_admin_members_cache()
             st.rerun()
 
@@ -2923,7 +3045,7 @@ def render_view_admin(
             "status_label": "계정 상태",
         }
     )
-    st.dataframe(display_members, use_container_width=True, hide_index=True)
+    st.dataframe(display_members, width="stretch", hide_index=True)
 
     member_records = members_df.to_dict(orient="records")
     current_user_id = str(user["user_id"]).strip()
@@ -2975,7 +3097,7 @@ def render_view_admin(
             if st.button(
                 f"🚫 {target_rec['nickname']} (@{target_rec['username']}) 영구 강퇴 실행",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 disabled=not can_expel,
                 key="admin_expel_submit_btn",
             ):
@@ -3009,7 +3131,7 @@ def render_view_admin(
             horizontal=True,
             key="admin_role_new_value",
         )
-        if st.button("권한 변경 저장", use_container_width=True, key="admin_role_submit_btn"):
+        if st.button("권한 변경 저장", width="stretch", key="admin_role_submit_btn"):
             ok, msg = admin_update_user_role(
                 users_ws=worksheets["users"],
                 actor_user_id=current_user_id,
@@ -3035,7 +3157,7 @@ def render_view_admin(
             pw_target = option_to_rec[selected_pw_label]
             temp_pw = st.text_input("새 임시 비밀번호 (8자 이상)", type="password")
             temp_pw_confirm = st.text_input("새 임시 비밀번호 확인", type="password")
-            submitted_pw = st.form_submit_button("임시 비밀번호 적용", use_container_width=True)
+            submitted_pw = st.form_submit_button("임시 비밀번호 적용", width="stretch")
             if submitted_pw:
                 if temp_pw != temp_pw_confirm:
                     st.error("입력한 두 비밀번호가 일치하지 않습니다.")
@@ -3127,7 +3249,8 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
             )
 
         if token_record:
-            expires_dt = datetime.fromtimestamp(token_record["expires_at"]).strftime("%Y-%m-%d %H:%M")
+            kst_tz = timezone(timedelta(hours=9))
+            expires_dt = datetime.fromtimestamp(token_record["expires_at"], tz=kst_tz).strftime("%Y-%m-%d %H:%M KST")
             st.success(f"Strava 연동됨 (Athlete ID: {token_record['strava_athlete_id']})")
             st.caption(f"토큰 만료 예정: {expires_dt} (만료 5분 전 자동 갱신)")
 
@@ -3138,7 +3261,7 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
                 format_func=lambda p: f"최대 최근 {p * 100}개 활동 확인",
                 key="sidebar_sync_max_pages",
             )
-            if st.button("🔄 Strava 라이딩 동기화", use_container_width=True, type="primary", key="sidebar_sync_btn"):
+            if st.button("🔄 Strava 라이딩 동기화", width="stretch", type="primary", key="sidebar_sync_btn"):
                 with st.spinner("Strava 라이딩 데이터를 불러오는 중..."):
                     try:
                         sync_result = sync_strava_activities(
@@ -3157,12 +3280,12 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
                         )
                         st.rerun()
                     except Exception as exc:
-                        st.error(f"활동 동기화 실패: {exc}")
+                        st.error(f"활동 동기화 실패: {_format_friendly_operational_error(exc)}")
 
-            st.link_button("Connect with Strava (다시 연동)", auth_url, use_container_width=True)
+            st.link_button("Connect with Strava (다시 연동)", auth_url, width="stretch")
         else:
             st.warning("아직 Strava 계정이 연동되지 않았습니다.")
-            st.link_button("🟠 Connect with Strava", auth_url, use_container_width=True, type="primary")
+            st.link_button("🟠 Connect with Strava", auth_url, width="stretch", type="primary")
 
         with st.expander("🗑️ Strava 연동 해제 및 내 데이터 삭제"):
             st.caption(
@@ -3175,7 +3298,7 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
             )
             if st.button(
                 "연동 해제 및 내 데이터 즉시 삭제",
-                use_container_width=True,
+                width="stretch",
                 disabled=not confirm_delete,
                 key="btn_disconnect_delete_strava",
             ):
@@ -3192,7 +3315,7 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
                         )
                         st.rerun()
                     except Exception as exc:
-                        st.error(f"데이터 삭제 중 오류가 발생했습니다: {exc}")
+                        st.error(f"데이터 삭제 중 오류가 발생했습니다: {_format_friendly_operational_error(exc)}")
 
         with st.expander(
             "🛠️ Strava 연동 설정 점검 (오류 시 확인)",
@@ -3219,7 +3342,7 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
             )
 
         st.divider()
-        if st.button("로그아웃", use_container_width=True, key="sidebar_logout_btn"):
+        if st.button("로그아웃", width="stretch", key="sidebar_logout_btn"):
             st.session_state.pop("user", None)
             st.session_state.pop("active_app_view", None)
             st.rerun()
@@ -3289,11 +3412,13 @@ def main() -> None:
 
     # 모바일 홈 화면 바로가기 커스텀 아이콘 동적 주입 (캐시 방지 쿼리 포함)
     icon_url = "https://raw.githubusercontent.com/cvxc597-sys/membership_riding/main/icon.png?v=3"
-    components.html(
-        f"""
+    icon_inject_html = f"""
         <script>
             (function () {{
                 try {{
+                    if (window.frameElement) {{
+                        window.frameElement.style.display = "none";
+                    }}
                     const parentHead = window.parent.document.head;
                     if (!parentHead) return;
 
@@ -3319,10 +3444,13 @@ def main() -> None:
                 }}
             }})();
         </script>
-        """,
-        height=0,
-        width=0,
-    )
+    """
+    if hasattr(st, "iframe"):
+        st.iframe(icon_inject_html, width=1, height=1)
+    else:
+        import streamlit.components.v1 as _legacy_components
+
+        _legacy_components.html(icon_inject_html, height=0, width=0)
 
     secrets_ok, secrets_err = _validate_secrets()
     if not secrets_ok:
@@ -3332,10 +3460,10 @@ def main() -> None:
         st.stop()
 
     try:
-        _, worksheets = get_spreadsheet_and_worksheets()
+        _, worksheets = _get_worksheets_with_reconnect()
     except Exception as exc:
         st.title("🚴 지인용 Strava 라이딩 분석")
-        st.error(f"Google Sheets 연결 또는 워크시트 초기화 중 오류가 발생했습니다: {exc}")
+        st.error(f"Google Sheets 연결 또는 워크시트 초기화 실패: {_format_friendly_operational_error(exc)}")
         st.info("서비스 계정 이메일(`client_email`)에 해당 스프레드시트 편집 권한이 공유되어 있는지 확인해 주세요.")
         st.stop()
 
