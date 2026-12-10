@@ -79,6 +79,28 @@ CYCLING_EXTRA_TYPES = {"handcycle", "velomobile"}
 
 RIDE_STYLE_ORDER = ["평지/크루징", "낙타등/혼합", "업힐 집중"]
 
+UPHILL_KEYWORDS = [
+    "남산",
+    "북악",
+    "고개",
+    "업힐",
+    "구룡령",
+    "대관령",
+    "화악산",
+    "명달리",
+    "분원리",
+    "벗고개",
+    "서후고개",
+    "중미산",
+    "호명산",
+    "climb",
+    "uphill",
+    "alpe",
+    "kom",
+]
+
+UPHILL_PRESET_OPTIONS = ["전체 업힐(자동 추출)", "남산", "북악", "고개", "업힐", "구룡령"]
+
 POWER_ZONE_LABELS = [
     "Z1 회복 (<55%)",
     "Z2 지구력 (55~75%)",
@@ -996,6 +1018,121 @@ def filter_analyzed_activities(
     return filtered.reset_index(drop=True)
 
 
+def extract_uphill_activities(
+    analyzed_df: pd.DataFrame,
+    preset_keyword: str = "전체 업힐(자동 추출)",
+    custom_keyword: str = "",
+    min_elev_per_km: float = 12.0,
+) -> pd.DataFrame:
+    """업힐 키워드 또는 고도밀도(m/km) 기준으로 업힐 라이딩을 추출·필터링한다.
+
+    - 직접 키워드 입력 또는 특정 코스 프리셋(남산/북악 등) 선택 시:
+      전체 기간 내 본인 활동 중 라이딩명에 해당 키워드가 포함된 기록을 추출한다.
+    - '전체 업힐(자동 추출)' 선택 시:
+      대표 업힐 키워드 포함, 고도밀도(min_elev_per_km 이상), '업힐 집중' 유형,
+      또는 획득고도 500m 이상 & 고도밀도 10m/km 이상인 활동을 자동 추출한다.
+    """
+    if analyzed_df is None or analyzed_df.empty:
+        return pd.DataFrame(columns=analyzed_df.columns if analyzed_df is not None else [])
+
+    df = analyzed_df.copy()
+    names_lower = df["name"].astype(str).str.lower() if "name" in df.columns else pd.Series("", index=df.index)
+    clean_custom = str(custom_keyword or "").strip()
+    clean_preset = str(preset_keyword or "전체 업힐(자동 추출)").strip()
+
+    if clean_custom:
+        mask = names_lower.str.contains(clean_custom.lower(), na=False, regex=False)
+        return df[mask].reset_index(drop=True)
+
+    if clean_preset != "전체 업힐(자동 추출)":
+        mask = names_lower.str.contains(clean_preset.lower(), na=False, regex=False)
+        return df[mask].reset_index(drop=True)
+
+    # 자동 업힐 세션 추출: 키워드 매칭 OR 고도밀도 기준 OR 업힐 집중 태깅
+    keyword_mask = pd.Series(False, index=df.index)
+    for kw in UPHILL_KEYWORDS:
+        keyword_mask = keyword_mask | names_lower.str.contains(kw.lower(), na=False, regex=False)
+
+    elev_per_km_series = (
+        pd.to_numeric(df["elev_per_km"], errors="coerce").fillna(0.0)
+        if "elev_per_km" in df.columns
+        else pd.Series(0.0, index=df.index)
+    )
+    elev_gain_series = (
+        pd.to_numeric(df["elevation_gain_m"], errors="coerce").fillna(0.0)
+        if "elevation_gain_m" in df.columns
+        else pd.Series(0.0, index=df.index)
+    )
+    style_mask = (
+        df["ride_style"].astype(str) == "업힐 집중"
+        if "ride_style" in df.columns
+        else pd.Series(False, index=df.index)
+    )
+
+    density_mask = elev_per_km_series >= float(min_elev_per_km)
+    big_climb_mask = (elev_gain_series >= 500.0) & (elev_per_km_series >= 10.0)
+
+    combined_mask = keyword_mask | density_mask | style_mask | big_climb_mask
+    return df[combined_mask].reset_index(drop=True)
+
+
+def summarize_uphill_activities(uphill_df: pd.DataFrame) -> dict[str, Any]:
+    """필터링된 업힐 라이딩의 핵심 요약 지표(횟수, 총/최고 고도, 최고 파워·W/kg, 최고 평속)를 계산한다."""
+    if uphill_df is None or uphill_df.empty:
+        return {
+            "ride_count": 0,
+            "total_elevation_m": 0.0,
+            "max_elevation_m": 0.0,
+            "max_elevation_name": "",
+            "max_elevation_date": "",
+            "max_effective_watts": 0.0,
+            "max_w_per_kg": 0.0,
+            "max_power_name": "",
+            "max_avg_speed_kmh": 0.0,
+            "max_speed_name": "",
+            "max_speed_date": "",
+        }
+
+    def _date_text(row: pd.Series) -> str:
+        dt_val = row.get("start_dt")
+        if pd.notna(dt_val):
+            return pd.Timestamp(dt_val).strftime("%Y-%m-%d")
+        return str(row.get("start_date_local", ""))[:10]
+
+    elev_idx = uphill_df["elevation_gain_m"].idxmax()
+    elev_row = uphill_df.loc[elev_idx]
+
+    speed_idx = uphill_df["avg_speed_kmh"].idxmax()
+    speed_row = uphill_df.loc[speed_idx]
+
+    valid_power_df = uphill_df[uphill_df["effective_watts"] > 0.0]
+    if not valid_power_df.empty:
+        max_watts_idx = valid_power_df["effective_watts"].idxmax()
+        max_watts_row = valid_power_df.loc[max_watts_idx]
+        max_effective_watts = float(max_watts_row["effective_watts"])
+        max_power_name = str(max_watts_row.get("name", ""))
+    else:
+        max_effective_watts = 0.0
+        max_power_name = ""
+
+    valid_wpk = uphill_df["w_per_kg"].dropna()
+    max_w_per_kg = float(valid_wpk.max()) if not valid_wpk.empty else 0.0
+
+    return {
+        "ride_count": int(len(uphill_df)),
+        "total_elevation_m": round(float(uphill_df["elevation_gain_m"].sum()), 1),
+        "max_elevation_m": round(float(elev_row["elevation_gain_m"]), 1),
+        "max_elevation_name": str(elev_row.get("name", "")),
+        "max_elevation_date": _date_text(elev_row),
+        "max_effective_watts": round(max_effective_watts, 1),
+        "max_w_per_kg": round(max_w_per_kg, 2),
+        "max_power_name": max_power_name,
+        "max_avg_speed_kmh": round(float(speed_row["avg_speed_kmh"]), 2),
+        "max_speed_name": str(speed_row.get("name", "")),
+        "max_speed_date": _date_text(speed_row),
+    }
+
+
 def analyze_user_activities(
     activities_df: pd.DataFrame,
     user_id: str,
@@ -1785,6 +1922,144 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
             )
         else:
             st.info("선택 기간 내 파워 데이터가 기록된 활동이 없어 파워 존 분포를 표시할 수 없습니다.")
+
+    # -----------------------------------------------------------------------
+    # 3-B. 남산 · 북악 등 업힐 라이딩 전용 분석 섹션
+    # -----------------------------------------------------------------------
+    st.divider()
+    st.subheader("⛰️ 남산 · 북악 등 업힐 라이딩 전용 분석")
+    st.caption(
+        "라이딩명 업힐 키워드(남산, 북악, 고개, 업힐, 구룡령 등) 또는 거리 대비 획득고도(m/km) 기준으로 "
+        "업힐 세션을 자동 추출하며, 원하는 코스를 직접 검색해 성장 추이를 비교할 수 있습니다."
+    )
+
+    up_filter_col1, up_filter_col2, up_filter_col3 = st.columns([1.4, 1.8, 1.3])
+    with up_filter_col1:
+        uphill_preset = st.selectbox(
+            "업힐 코스 프리셋",
+            options=UPHILL_PRESET_OPTIONS,
+            index=0,
+            key="uphill_preset_select",
+        )
+    with up_filter_col2:
+        uphill_custom_keyword = st.text_input(
+            "직접 코스/키워드 검색 (입력 시 프리셋보다 우선 적용)",
+            placeholder="예: 남산, 북악, 명달리, 분원리...",
+            key="uphill_custom_keyword_input",
+        )
+    with up_filter_col3:
+        min_elev_density = st.slider(
+            "자동 추출 고도밀도 기준 (m/km)",
+            min_value=8.0,
+            max_value=25.0,
+            value=12.0,
+            step=1.0,
+            disabled=bool(uphill_custom_keyword.strip()) or uphill_preset != "전체 업힐(자동 추출)",
+            key="uphill_min_density_slider",
+        )
+
+    uphill_df = extract_uphill_activities(
+        analyzed_df=analyzed_df,
+        preset_keyword=uphill_preset,
+        custom_keyword=uphill_custom_keyword,
+        min_elev_per_km=float(min_elev_density),
+    )
+    uphill_summary = summarize_uphill_activities(uphill_df)
+
+    if uphill_df.empty:
+        active_filter_desc = uphill_custom_keyword.strip() or uphill_preset
+        st.info(
+            f"선택한 기간({period_label}) 내 `{active_filter_desc}` 조건에 해당하는 업힐 라이딩이 없습니다. "
+            "분석 기간을 넓히거나 다른 키워드·고도밀도 기준을 선택해 보세요."
+        )
+    else:
+        # 업힐 전용 요약 KPI 카드
+        up_kpi_cols = st.columns(5)
+        up_kpi_cols[0].metric("업힐 라이딩 횟수", f"{uphill_summary['ride_count']}회")
+        up_kpi_cols[1].metric("총 획득고도", f"{uphill_summary['total_elevation_m']:,.0f} m")
+        up_kpi_cols[2].metric(
+            "최고 획득고도 기록",
+            f"{uphill_summary['max_elevation_m']:,.0f} m",
+            delta=f"{uphill_summary['max_elevation_date']}" if uphill_summary["max_elevation_date"] else None,
+            delta_color="off",
+        )
+        power_value_str = (
+            f"{uphill_summary['max_effective_watts']:.0f} W / {uphill_summary['max_w_per_kg']:.2f} W/kg"
+            if uphill_summary["max_effective_watts"] > 0.0
+            else "파워 데이터 없음"
+        )
+        up_kpi_cols[3].metric("최고 유효파워 / W/kg", power_value_str)
+        up_kpi_cols[4].metric(
+            "최고 평균 속도",
+            f"{uphill_summary['max_avg_speed_kmh']:.1f} km/h",
+            delta=f"{uphill_summary['max_speed_date']}" if uphill_summary["max_speed_date"] else None,
+            delta_color="off",
+        )
+
+        # 날짜별 업힐 성장 추이 차트 (평균 속도 / 유효파워 / W/kg)
+        uphill_trend_df = uphill_df.dropna(subset=["start_dt"]).sort_values("start_dt", ascending=True).copy()
+        if len(uphill_trend_df) >= 2:
+            uphill_trend_df["session_label"] = [
+                f"{dt.strftime('%Y-%m-%d')} (#{i + 1})"
+                for i, dt in enumerate(uphill_trend_df["start_dt"])
+            ]
+            up_chart_indexed = uphill_trend_df.set_index("session_label")
+            up_tab1, up_tab2, up_tab3 = st.tabs(
+                ["업힐 평균 속도 추이 (km/h)", "업힐 유효파워 추이 (W)", "업힐 W/kg 추이"]
+            )
+            with up_tab1:
+                st.line_chart(
+                    up_chart_indexed[["avg_speed_kmh"]].rename(columns={"avg_speed_kmh": "평균 속도 (km/h)"}),
+                    height=220,
+                )
+            with up_tab2:
+                st.line_chart(
+                    up_chart_indexed[["effective_watts"]].rename(columns={"effective_watts": "유효파워 (W)"}),
+                    height=220,
+                )
+            with up_tab3:
+                st.line_chart(
+                    up_chart_indexed[["w_per_kg"]].rename(columns={"w_per_kg": "W/kg"}),
+                    height=220,
+                )
+        else:
+            st.caption("업힐 라이딩이 2건 이상 쌓이면 날짜별 평균 속도·유효파워·W/kg 성장 추이 차트가 자동으로 표시됩니다.")
+
+        # 업힐 라이딩 비교 테이블
+        uphill_table_df = uphill_df[
+            [
+                "start_date_local",
+                "name",
+                "distance_km",
+                "elevation_gain_m",
+                "elev_per_km",
+                "avg_speed_kmh",
+                "effective_watts",
+                "w_per_kg",
+                "est_tss",
+            ]
+        ].copy()
+        uphill_table_df["start_date_local"] = (
+            uphill_table_df["start_date_local"]
+            .astype(str)
+            .str.replace("T", " ", regex=False)
+            .str.replace("Z", "", regex=False)
+            .str.slice(0, 16)
+        )
+        uphill_table_df = uphill_table_df.rename(
+            columns={
+                "start_date_local": "날짜",
+                "name": "라이딩명",
+                "distance_km": "거리(km)",
+                "elevation_gain_m": "획득고도(m)",
+                "elev_per_km": "고도밀도(m/km)",
+                "avg_speed_kmh": "평균속도(km/h)",
+                "effective_watts": "유효파워(W)",
+                "w_per_kg": "W/kg",
+                "est_tss": "추정 TSS",
+            }
+        )
+        st.dataframe(uphill_table_df, use_container_width=True, hide_index=True)
 
     # -----------------------------------------------------------------------
     # 주간 차트 섹션
