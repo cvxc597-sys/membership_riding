@@ -292,10 +292,10 @@ def render_bento_kpi_2x2(cards: list[dict[str, Any]]) -> None:
         )
         card_html_parts.append(
             f"<div class='bento-card'>"
-            f"  <div class='bento-card-accent' style='background:{accent};'></div>"
-            f"  <div class='bento-label'>{label}</div>"
-            f"  <div class='bento-value'>{value}</div>"
-            f"  {sub_html}"
+            f"<div class='bento-card-accent' style='background:{accent};'></div>"
+            f"<div class='bento-label'>{label}</div>"
+            f"<div class='bento-value'>{value}</div>"
+            f"{sub_html}"
             f"</div>"
         )
 
@@ -325,32 +325,23 @@ def render_app_shell(
     wpk = safe_ftp / safe_weight
     safe_name = html.escape(str(rider_name or "라이더"))
 
-    admin_pill = (
-        "<span class='app-shell-pill app-shell-pill-admin'>👑 관리자</span>"
-        if is_admin
-        else ""
-    )
-    target_pill = (
-        f"<span class='app-shell-pill'>목표 {float(target_weight_kg):.1f}kg</span>"
-        if target_weight_kg and float(target_weight_kg) > 0
-        else ""
-    )
+    pills: list[str] = []
+    if is_admin:
+        pills.append("<span class='app-shell-pill app-shell-pill-admin'>👑 관리자</span>")
+    pills.append(f"<span class='app-shell-pill'>FTP {safe_ftp:.0f}W</span>")
+    pills.append(f"<span class='app-shell-pill'>{safe_weight:.1f}kg · {wpk:.2f} W/kg</span>")
+    if target_weight_kg and float(target_weight_kg) > 0:
+        pills.append(f"<span class='app-shell-pill'>목표 {float(target_weight_kg):.1f}kg</span>")
+    pills.append(f"<span class='app-shell-pill'>자전거 {float(bike_weight_kg):.1f}kg</span>")
 
-    st.markdown(
-        f"""
-<div class="app-shell-header">
-  <div class="app-shell-title">🚴 {safe_name}의 라이딩 분석 앱</div>
-  <div class="app-shell-meta">
-    {admin_pill}
-    <span class="app-shell-pill">FTP {safe_ftp:.0f}W</span>
-    <span class="app-shell-pill">{safe_weight:.1f}kg · {wpk:.2f} W/kg</span>
-    {target_pill}
-    <span class="app-shell-pill">자전거 {float(bike_weight_kg):.1f}kg</span>
-  </div>
-</div>
-        """,
-        unsafe_allow_html=True,
+    # 공백 들여쓰기 및 빈 줄에 의한 Markdown 코드 블록 오인 방지를 위해 단일 라인 HTML로 구성
+    header_html = (
+        "<div class='app-shell-header'>"
+        f"<div class='app-shell-title'>🚴 {safe_name}의 라이딩 분석 앱</div>"
+        f"<div class='app-shell-meta'>{''.join(pills)}</div>"
+        "</div>"
     )
+    st.markdown(header_html, unsafe_allow_html=True)
 
     active_key = render_segmented_nav(is_admin=is_admin)
     if active_key == ADMIN_NAV_ITEM["key"] and not is_admin:

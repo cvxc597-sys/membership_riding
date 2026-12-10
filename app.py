@@ -60,6 +60,7 @@ WORKSHEET_SCHEMAS: dict[str, list[str]] = {
         "role",
         "created_at",
         "target_weight_kg",  # 기존 8열 시트와 하위 호환되는 확장 컬럼
+        "status",  # 계정 상태 확장 컬럼 (미존재 시 기본값 active)
     ],
     "tokens": [
         "user_id",
@@ -335,6 +336,9 @@ def _row_to_user_session(row: pd.Series) -> dict[str, Any]:
     raw_target_weight = _safe_float(row.get("target_weight_kg"), 0.0)
     target_weight_kg = raw_target_weight if raw_target_weight > 0.0 else weight_kg
 
+    raw_status = str(row.get("status", "")).strip().lower()
+    account_status = raw_status if raw_status and raw_status not in {"nan", "none"} else "active"
+
     return {
         "user_id": str(row["user_id"]).strip(),
         "username": str(row["username"]).strip(),
@@ -343,6 +347,7 @@ def _row_to_user_session(row: pd.Series) -> dict[str, Any]:
         "weight_kg": weight_kg,
         "target_weight_kg": target_weight_kg,
         "role": str(row["role"]).strip() or "member",
+        "status": account_status,
         "created_at": str(row["created_at"]).strip(),
     }
 
@@ -404,9 +409,11 @@ def register_user(
         "role": role,
         "created_at": created_at,
         "target_weight_kg": round(actual_target_weight, 1),
+        "status": "active",
     }
     new_row = [row_map.get(col, "") for col in sheet_headers]
     users_ws.append_row(new_row, value_input_option="USER_ENTERED")
+    clear_admin_members_cache()
 
     user_session = {
         "user_id": user_id,
@@ -416,6 +423,7 @@ def register_user(
         "weight_kg": round(float(weight_kg), 1),
         "target_weight_kg": round(actual_target_weight, 1),
         "role": role,
+        "status": "active",
         "created_at": created_at,
     }
     return True, "회원가입이 완료되었습니다.", user_session
@@ -489,6 +497,7 @@ def update_user_profile(
     updated_row = [row_dict.get(col, "") for col in sheet_headers]
     end_col = _col_index_to_letter(len(sheet_headers))
     users_ws.update(values=[updated_row], range_name=f"A{row_idx}:{end_col}{row_idx}")
+    clear_admin_members_cache()
 
     updated_user = {
         "user_id": str(user_id).strip(),
@@ -498,6 +507,7 @@ def update_user_profile(
         "weight_kg": round(float(weight_kg), 1),
         "target_weight_kg": round(actual_target_weight, 1),
         "role": str(row_dict.get("role", "member")).strip() or "member",
+        "status": str(row_dict.get("status", "active")).strip() or "active",
         "created_at": str(row_dict.get("created_at", "")).strip(),
     }
     return True, "프로필이 업데이트되었습니다.", updated_user
@@ -508,6 +518,119 @@ def update_user_profile(
 # ---------------------------------------------------------------------------
 
 VALID_USER_ROLES = {"admin", "member"}
+
+ACCOUNT_STATUS_LABELS: dict[str, str] = {
+    "active": "정상",
+    "approved": "정상",
+    "normal": "정상",
+    "pending": "승인 대기",
+    "suspended": "정지",
+    "inactive": "비활성",
+    "banned": "차단",
+    "deleted": "삭제됨",
+}
+
+
+def _format_account_status_label(raw_status: Any) -> str:
+    """계정 상태 원문 값을 한글 표시 라벨로 변환한다."""
+    code = str(raw_status or "").strip().lower()
+    if not code or code in {"nan", "none"}:
+        return "정상"
+    return ACCOUNT_STATUS_LABELS.get(code, str(raw_status).strip())
+
+
+def _is_non_empty_token(val: Any) -> bool:
+    """토큰 셀 값이 공백·결측치(None/nan)가 아닌 유효 문자열인지 판별한다."""
+    if val is None:
+        return False
+    text = str(val).strip()
+    return bool(text) and text.lower() not in {"nan", "none", "null"}
+
+
+def build_strava_linked_user_ids(tokens_df: pd.DataFrame) -> set[str]:
+    """tokens 시트에서 refresh_token 또는 access_token이 비어 있지 않은 user_id 집합을 반환한다."""
+    if tokens_df is None or tokens_df.empty:
+        return set()
+    linked_ids: set[str] = set()
+    for _, row in tokens_df.iterrows():
+        uid = str(row.get("user_id", "")).strip()
+        if not uid or uid.lower() in {"nan", "none"}:
+            continue
+        has_refresh = _is_non_empty_token(row.get("refresh_token"))
+        has_access = _is_non_empty_token(row.get("access_token"))
+        if has_refresh or has_access:
+            linked_ids.add(uid)
+    return linked_ids
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def load_admin_members_with_strava_cached(
+    _users_ws: Any,
+    _tokens_ws: Any,
+    admin_usernames_key: tuple[str, ...] = (),
+) -> pd.DataFrame:
+    """users 탭과 tokens 탭을 조회해 user_id 기준으로 Strava 연동 여부를 매칭한 DataFrame을 캐싱 반환한다.
+
+    - 비밀번호 해시(password_hash) 및 토큰 원문은 절대 반환하지 않는다.
+    - tokens 탭에 user_id가 존재하고 refresh_token 또는 access_token이 비어 있지 않으면 '✅ 연동됨',
+      없으면 '❌ 미연동'으로 매칭한다.
+    """
+    users_df = read_worksheet_df(_users_ws, WORKSHEET_SCHEMAS["users"])
+    tokens_df = read_worksheet_df(_tokens_ws, WORKSHEET_SCHEMAS["tokens"])
+    linked_user_ids = build_strava_linked_user_ids(tokens_df)
+
+    if users_df.empty:
+        return pd.DataFrame(
+            columns=[
+                "user_id",
+                "username",
+                "nickname",
+                "strava_linked",
+                "strava_status",
+                "ftp_w",
+                "weight_kg",
+                "role_effective",
+                "role_label",
+                "status_code",
+                "status_label",
+                "created_at_kst",
+            ]
+        )
+
+    configured_admins = {u.strip().lower() for u in admin_usernames_key if str(u).strip()}
+    records: list[dict[str, Any]] = []
+    for _, row in users_df.iterrows():
+        sess = _row_to_user_session(row)
+        uid = sess["user_id"]
+        uname = sess["username"]
+        effective_admin = (sess["role"].lower() == "admin") or (uname.lower() in configured_admins)
+        is_linked = uid in linked_user_ids
+        status_code = str(sess.get("status", "active")).strip().lower() or "active"
+        records.append(
+            {
+                "user_id": uid,
+                "username": uname,
+                "nickname": sess["nickname"],
+                "strava_linked": is_linked,
+                "strava_status": "✅ 연동됨" if is_linked else "❌ 미연동",
+                "ftp_w": int(round(float(sess["ftp_w"]))),
+                "weight_kg": round(float(sess["weight_kg"]), 1),
+                "role_effective": "admin" if effective_admin else "member",
+                "role_label": "👑 관리자" if effective_admin else "일반 회원",
+                "status_code": status_code,
+                "status_label": _format_account_status_label(status_code),
+                "created_at_kst": _format_kst_datetime(sess["created_at"]),
+            }
+        )
+    return pd.DataFrame(records)
+
+
+def clear_admin_members_cache() -> None:
+    """관리자 회원 목록 및 Strava 연동 매칭 캐시를 즉시 초기화한다."""
+    try:
+        load_admin_members_with_strava_cached.clear()
+    except Exception:
+        pass
 
 
 def get_configured_admin_usernames() -> set[str]:
@@ -629,6 +752,7 @@ def admin_update_user_role(
     updated_row = [row_dict.get(col, "") for col in sheet_headers]
     end_col = _col_index_to_letter(len(sheet_headers))
     users_ws.update(values=[updated_row], range_name=f"A{row_idx}:{end_col}{row_idx}")
+    clear_admin_members_cache()
 
     role_label = "관리자(admin)" if clean_role == "admin" else "일반 회원(member)"
     note = ""
@@ -670,6 +794,7 @@ def admin_reset_user_password(
     updated_row = [row_dict.get(col, "") for col in sheet_headers]
     end_col = _col_index_to_letter(len(sheet_headers))
     users_ws.update(values=[updated_row], range_name=f"A{row_idx}:{end_col}{row_idx}")
+    clear_admin_members_cache()
 
     return True, f"`{target_session['username']}` ({target_session['nickname']}) 회원의 비밀번호를 재설정했습니다."
 
@@ -715,6 +840,7 @@ def admin_expel_user(
     # 2) users 시트에서 대상 회원 행 삭제
     user_rows = _find_all_row_indices_by_value(users_ws, "user_id", target_uid)
     deleted_users = _delete_worksheet_rows_safely(users_ws, user_rows)
+    clear_admin_members_cache()
 
     result = {
         "deleted_users": deleted_users,
@@ -953,6 +1079,7 @@ def upsert_user_token(
         tokens_ws.update(values=[row_values], range_name=f"A{row_idx}:{end_col}{row_idx}")
     else:
         tokens_ws.append_row(row_values, value_input_option="USER_ENTERED")
+    clear_admin_members_cache()
 
     return {
         "user_id": str(user_id).strip(),
@@ -1069,6 +1196,7 @@ def disconnect_strava_and_delete_user_data(
 
     deleted_tokens = _delete_worksheet_rows_safely(tokens_ws, token_rows)
     deleted_activities = _delete_worksheet_rows_safely(activities_ws, activity_rows)
+    clear_admin_members_cache()
 
     return {
         "deauthorized_remote": deauthorized_remote,
@@ -2689,30 +2817,36 @@ def render_view_admin(
     users_df: pd.DataFrame,
     raw_activities_df: pd.DataFrame,
 ) -> None:
-    """[admin] 🛡️ 관리자 전용 회원 관리 뷰: 가입자 현황, 권한 변경, 비밀번호 초기화, 강퇴."""
+    """[admin] 🛡️ 관리자 전용 회원 관리 뷰: 가입자 현황, Strava 연동 매칭, 권한 변경, 비밀번호 초기화, 강퇴."""
     if not is_admin_user(user):
         st.error("관리자 권한이 필요한 메뉴입니다.")
         return
 
-    st.subheader("🛡️ 관리자 · 가입 회원 관리")
+    head_col, refresh_col = st.columns([3.2, 1.0])
+    with head_col:
+        st.subheader("🛡️ 관리자 · 가입 회원 관리")
+    with refresh_col:
+        if st.button("🔄 목록 새로고침", use_container_width=True, key="admin_refresh_members_btn"):
+            clear_admin_members_cache()
+            st.rerun()
+
     st.caption(
-        "가입 회원 현황을 확인하고 권한 변경, 임시 비밀번호 재설정, 강퇴(계정 및 연동 데이터 영구 삭제)를 수행할 수 있습니다. "
-        "(비밀번호 해시와 Strava 토큰 등 민감 정보는 노출되지 않습니다.)"
+        "구글 시트 `users`·`tokens` 탭을 `user_id` 기준으로 매칭(60초 캐시)해 Strava 연동 현황을 한눈에 확인하고, "
+        "회원 권한 변경·임시 비밀번호 재설정·강퇴를 수행할 수 있습니다. (비밀번호 해시와 토큰 원문은 비노출)"
     )
 
-    if users_df.empty:
+    admin_usernames_key = tuple(sorted(get_configured_admin_usernames()))
+    members_df = load_admin_members_with_strava_cached(
+        worksheets["users"],
+        worksheets["tokens"],
+        admin_usernames_key=admin_usernames_key,
+    )
+
+    if members_df.empty:
         st.info("가입된 회원이 없습니다.")
         return
 
-    # 토큰 시트에서는 연동 여부 판별용 user_id 집합만 안전하게 추출
-    tokens_df = read_worksheet_df(worksheets["tokens"], WORKSHEET_SCHEMAS["tokens"])
-    linked_user_ids = (
-        set(tokens_df["user_id"].astype(str).str.strip().tolist())
-        if not tokens_df.empty
-        else set()
-    )
-
-    # 회원별 누적 동기화 활동 건수 집계 (상세 활동/생체 원문 미노출)
+    # 회원별 누적 동기화 활동 건수 집계 (강퇴 안내용, 상세 활동/생체 원문 미노출)
     if not raw_activities_df.empty:
         activity_counts = (
             raw_activities_df["user_id"]
@@ -2724,74 +2858,23 @@ def render_view_admin(
     else:
         activity_counts = {}
 
-    configured_admins = get_configured_admin_usernames()
-    member_records: list[dict[str, Any]] = []
-    for _, row in users_df.iterrows():
-        sess = _row_to_user_session(row)
-        uid = sess["user_id"]
-        uname = sess["username"]
-        effective_admin = (sess["role"].lower() == "admin") or (uname.lower() in configured_admins)
-        is_linked = uid in linked_user_ids
-        act_cnt = int(activity_counts.get(uid, 0))
-        member_records.append(
-            {
-                "user_id": uid,
-                "username": uname,
-                "nickname": sess["nickname"],
-                "role_effective": "admin" if effective_admin else "member",
-                "role_label": "👑 관리자" if effective_admin else "일반 회원",
-                "strava_linked": is_linked,
-                "strava_label": "연동됨" if is_linked else "미연동",
-                "activity_count": act_cnt,
-                "ftp_w": round(float(sess["ftp_w"]), 0),
-                "weight_kg": round(float(sess["weight_kg"]), 1),
-                "created_at_kst": _format_kst_datetime(sess["created_at"]),
-            }
-        )
+    members_df = members_df.copy()
+    members_df["activity_count"] = members_df["user_id"].map(lambda uid: int(activity_counts.get(str(uid), 0)))
 
-    members_df = pd.DataFrame(member_records)
     total_members = len(members_df)
-    admin_count = int((members_df["role_effective"] == "admin").sum())
-    normal_count = total_members - admin_count
     linked_count = int(members_df["strava_linked"].sum())
-    total_activities = int(members_df["activity_count"].sum())
-
-    # 2x2 벤토 KPI 요약
-    render_bento_kpi_2x2(
-        [
-            {
-                "label": "총 가입 회원",
-                "value": f"{total_members}명",
-                "sub": f"관리자 {admin_count}명 · 일반 {normal_count}명",
-                "tone": "info",
-                "accent": "#38BDF8",
-            },
-            {
-                "label": "Strava 연동 회원",
-                "value": f"{linked_count}명",
-                "sub": f"연동률 {(linked_count / total_members * 100.0):.0f}% (미연동 {total_members - linked_count}명)",
-                "tone": "good" if linked_count > 0 else "neutral",
-                "accent": "#22C55E",
-            },
-            {
-                "label": "누적 동기화 활동",
-                "value": f"{total_activities:,}건",
-                "sub": f"회원당 평균 {(total_activities / total_members):.1f}건",
-                "tone": "neutral",
-                "accent": "#A855F7",
-            },
-            {
-                "label": "관리자 보안 상태",
-                "value": "활성",
-                "sub": "본인·마지막 관리자 보호 적용",
-                "tone": "warn",
-                "accent": "#F59E0B",
-            },
-        ]
-    )
+    unlinked_count = total_members - linked_count
 
     # -----------------------------------------------------------------------
-    # 1. 가입 회원 목록 검색 및 필터 테이블
+    # 1. 회원 목록 상단 3열 요약 지표 (전체 가입 회원 / Strava 연동 완료 / 미연동)
+    # -----------------------------------------------------------------------
+    metric_cols = st.columns(3)
+    metric_cols[0].metric("전체 가입 회원 수", f"{total_members}명")
+    metric_cols[1].metric("Strava 연동 완료 수", f"{linked_count}명")
+    metric_cols[2].metric("미연동 회원 수", f"{unlinked_count}명")
+
+    # -----------------------------------------------------------------------
+    # 2. 가입 회원 목록 검색 및 필터 테이블 (비밀번호 제외, 한글 컬럼명)
     # -----------------------------------------------------------------------
     st.markdown("#### 📋 가입 회원 목록")
     f_cols = st.columns([1.8, 1.0, 1.0])
@@ -2807,7 +2890,7 @@ def render_view_admin(
     )
     link_filter = f_cols[2].selectbox(
         "Strava 연동",
-        options=["전체", "연동됨", "미연동"],
+        options=["전체", "✅ 연동됨", "❌ 미연동"],
         key="admin_link_filter",
     )
 
@@ -2822,36 +2905,36 @@ def render_view_admin(
         filtered_df = filtered_df[filtered_df["role_effective"] == "admin"]
     elif role_filter == "일반 회원":
         filtered_df = filtered_df[filtered_df["role_effective"] != "admin"]
-    if link_filter == "연동됨":
+    if link_filter == "✅ 연동됨":
         filtered_df = filtered_df[filtered_df["strava_linked"]]
-    elif link_filter == "미연동":
+    elif link_filter == "❌ 미연동":
         filtered_df = filtered_df[~filtered_df["strava_linked"]]
 
     display_members = filtered_df[
-        ["username", "nickname", "role_label", "strava_label", "activity_count", "ftp_w", "weight_kg", "created_at_kst"]
+        ["username", "nickname", "strava_status", "ftp_w", "weight_kg", "role_label", "status_label"]
     ].rename(
         columns={
             "username": "아이디",
             "nickname": "닉네임",
+            "strava_status": "Strava 연동",
+            "ftp_w": "FTP",
+            "weight_kg": "체중",
             "role_label": "권한",
-            "strava_label": "Strava 연동",
-            "activity_count": "활동 수",
-            "ftp_w": "FTP(W)",
-            "weight_kg": "체중(kg)",
-            "created_at_kst": "가입일시(KST)",
+            "status_label": "계정 상태",
         }
     )
     st.dataframe(display_members, use_container_width=True, hide_index=True)
 
+    member_records = members_df.to_dict(orient="records")
     current_user_id = str(user["user_id"]).strip()
     all_member_options = [
-        f"{rec['nickname']} (@{rec['username']}) — {rec['role_label']}"
+        f"{rec['nickname']} (@{rec['username']}) — {rec['role_label']} · {rec['strava_status']}"
         for rec in member_records
     ]
     option_to_rec = dict(zip(all_member_options, member_records))
 
     # -----------------------------------------------------------------------
-    # 2. 회원 강퇴 및 데이터 영구 삭제 (2중 안전 확인)
+    # 3. 회원 강퇴 및 데이터 영구 삭제 (2중 안전 확인)
     # -----------------------------------------------------------------------
     st.divider()
     with st.expander("🚫 회원 강퇴 및 데이터 영구 삭제", expanded=True):
@@ -2860,7 +2943,7 @@ def render_view_admin(
             st.info("강퇴할 수 있는 다른 가입 회원이 없습니다. (본인 계정은 강퇴할 수 없습니다.)")
         else:
             expel_labels = [
-                f"{rec['nickname']} (@{rec['username']}) · {rec['role_label']} · 활동 {rec['activity_count']}건"
+                f"{rec['nickname']} (@{rec['username']}) · {rec['strava_status']} · {rec['role_label']} · 활동 {rec['activity_count']}건"
                 for rec in expel_candidates
             ]
             expel_map = dict(zip(expel_labels, expel_candidates))
