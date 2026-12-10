@@ -39,6 +39,7 @@ GOOGLE_SCOPES = [
 
 STRAVA_AUTH_URL = "https://www.strava.com/oauth/authorize"
 STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
+STRAVA_DEAUTHORIZE_URL = "https://www.strava.com/oauth/deauthorize"
 STRAVA_ACTIVITIES_URL = "https://www.strava.com/api/v3/athlete/activities"
 TOKEN_REFRESH_BUFFER_SECONDS = 300  # 만료 5분 전 자동 갱신
 
@@ -753,6 +754,85 @@ def get_valid_access_token(
         )
 
     return token_record
+
+
+def _find_all_row_indices_by_value(worksheet: Any, column_name: str, target_value: str) -> list[int]:
+    """특정 컬럼 값이 일치하는 모든 행의 1-based 행 번호 목록을 반환한다."""
+    values = worksheet.get_all_values()
+    if not values or len(values) <= 1:
+        return []
+    headers = [str(h).strip() for h in values[0]]
+    if column_name not in headers:
+        return []
+    col_pos = headers.index(column_name)
+    target = str(target_value).strip()
+    matched_indices: list[int] = []
+    for idx, row in enumerate(values[1:], start=2):
+        cell_val = str(row[col_pos]).strip() if col_pos < len(row) else ""
+        if cell_val == target:
+            matched_indices.append(idx)
+    return matched_indices
+
+
+def _delete_worksheet_rows_safely(worksheet: Any, row_indices: list[int]) -> int:
+    """연속된 행 번호 구간을 묶어 아래 행부터 역순으로 안전하게 삭제한다."""
+    unique_sorted = sorted({idx for idx in row_indices if idx >= 2})
+    if not unique_sorted:
+        return 0
+
+    ranges: list[tuple[int, int]] = []
+    start = unique_sorted[0]
+    end = unique_sorted[0]
+    for idx in unique_sorted[1:]:
+        if idx == end + 1:
+            end = idx
+        else:
+            ranges.append((start, end))
+            start = idx
+            end = idx
+    ranges.append((start, end))
+
+    for r_start, r_end in reversed(ranges):
+        if r_start == r_end:
+            worksheet.delete_rows(r_start)
+        else:
+            worksheet.delete_rows(r_start, r_end)
+    return len(unique_sorted)
+
+
+def disconnect_strava_and_delete_user_data(
+    tokens_ws: Any,
+    activities_ws: Any,
+    user_id: str,
+) -> dict[str, Any]:
+    """Strava 권한 해제를 시도하고, 로그인 본인(user_id)의 토큰 및 저장된 활동 기록만 삭제한다."""
+    uid = str(user_id).strip()
+    deauthorized_remote = False
+
+    token_record = get_user_token_record(tokens_ws, uid)
+    if token_record and token_record.get("access_token"):
+        try:
+            resp = requests.post(
+                STRAVA_DEAUTHORIZE_URL,
+                data={"access_token": token_record["access_token"]},
+                timeout=15,
+            )
+            deauthorized_remote = resp.status_code in {200, 204}
+        except requests.RequestException:
+            # 원격 해제가 실패하더라도 로컬 저장소 데이터 삭제는 반드시 완료한다
+            deauthorized_remote = False
+
+    token_rows = _find_all_row_indices_by_value(tokens_ws, "user_id", uid)
+    activity_rows = _find_all_row_indices_by_value(activities_ws, "user_id", uid)
+
+    deleted_tokens = _delete_worksheet_rows_safely(tokens_ws, token_rows)
+    deleted_activities = _delete_worksheet_rows_safely(activities_ws, activity_rows)
+
+    return {
+        "deauthorized_remote": deauthorized_remote,
+        "deleted_tokens": deleted_tokens,
+        "deleted_activities": deleted_activities,
+    }
 
 
 def is_cycling_activity(sport_type: str, activity_type: str = "") -> bool:
@@ -1625,6 +1705,35 @@ def _handle_strava_oauth_callback(worksheets: dict[str, Any]) -> None:
         st.rerun()
 
 
+def _render_privacy_and_strava_footer() -> None:
+    """Strava 공식 출처 표기(Powered by Strava)와 한·영 개인정보 처리방침 안내를 렌더링한다."""
+    st.divider()
+    with st.expander("🔒 개인정보 처리방침 및 Strava API 규정 준수 안내 (Privacy Policy)"):
+        st.markdown(
+            """
+**개인정보 처리 및 데이터 보호 안내 (Korean)**
+- **수집 범위**: 사용자가 직접 OAuth 권한을 승인한 본인의 Strava 라이딩 활동(`read`, `activity:read_all`)만 동기화합니다.
+- **데이터 격리**: 모든 토큰과 활동 기록은 로그인한 `user_id` 기준으로 철저히 격리되며 다른 회원에게 노출·공유되지 않습니다.
+- **외부 AI/LLM 미전송**: Strava 라이딩·생체 데이터는 외부 AI/LLM API로 전송하거나 모델 학습에 사용하지 않으며, 로컬 Python(`pandas`/`numpy`) 연산으로만 분석합니다.
+- **연동 해제 및 데이터 삭제**: 사용자는 로그인 후 좌측 사이드바의 **Strava 연동 해제 및 내 데이터 삭제** 기능을 통해 언제든 연동 권한을 해제하고 저장된 토큰 및 활동 기록을 즉시 영구 삭제할 수 있습니다.
+
+---
+
+**Privacy Policy & Strava API Compliance (English)**
+- **Scope**: This non-commercial web app accesses only your own Strava cycling activities (`read`, `activity:read_all`) after explicit OAuth 2.0 consent.
+- **Strict User Isolation**: All Strava activity metrics and OAuth tokens are strictly isolated per authenticated `user_id` and are never shared with or displayed to other users.
+- **No AI/ML Usage**: Strava activity and biometric data are never sent to external AI/LLM APIs or used for AI/ML model training. All analytics are computed strictly using deterministic Python (`pandas`, `numpy`).
+- **Deauthorization & Data Deletion**: You may revoke Strava access and permanently delete all stored tokens and cached activity records at any time from the sidebar (**Disconnect Strava & Delete My Data**) or via your Strava account settings.
+            """
+        )
+    st.markdown(
+        "<div style='text-align:center; color:#FC4C02; font-weight:700; font-size:0.9rem; margin-top:4px;'>"
+        "Powered by Strava"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def _render_auth_page(users_ws: Any) -> None:
     """로그인 및 즉시 회원가입 화면을 렌더링한다."""
     st.title("🚴 지인용 Strava 라이딩 분석")
@@ -1683,6 +1792,8 @@ def _render_auth_page(users_ws: Any) -> None:
                         st.rerun()
                     else:
                         st.error(msg)
+
+    _render_privacy_and_strava_footer()
 
 
 def _render_dashboard(worksheets: dict[str, Any]) -> None:
@@ -1780,10 +1891,40 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
                     except Exception as exc:
                         st.error(f"활동 동기화 실패: {exc}")
 
-            st.link_button("Strava 계정 다시 연동", auth_url, use_container_width=True)
+            st.link_button("Connect with Strava (다시 연동)", auth_url, use_container_width=True)
         else:
             st.warning("아직 Strava 계정이 연동되지 않았습니다.")
-            st.link_button("🟠 Strava 계정 연동하기", auth_url, use_container_width=True, type="primary")
+            st.link_button("🟠 Connect with Strava", auth_url, use_container_width=True, type="primary")
+
+        with st.expander("🗑️ Strava 연동 해제 및 내 데이터 삭제"):
+            st.caption(
+                "Strava 연동 권한을 해제하고, 이 앱에 저장된 본인의 Strava 토큰 및 모든 라이딩 기록을 영구 삭제합니다. "
+                "(다른 회원의 데이터에는 영향이 없습니다.)"
+            )
+            confirm_delete = st.checkbox(
+                "내 Strava 토큰과 저장된 라이딩 기록을 모두 삭제하는 것에 동의합니다.",
+                key="confirm_delete_strava_data",
+            )
+            if st.button(
+                "연동 해제 및 내 데이터 즉시 삭제",
+                use_container_width=True,
+                disabled=not confirm_delete,
+                key="btn_disconnect_delete_strava",
+            ):
+                with st.spinner("Strava 연동 해제 및 본인 데이터 삭제 중..."):
+                    try:
+                        del_res = disconnect_strava_and_delete_user_data(
+                            tokens_ws=worksheets["tokens"],
+                            activities_ws=worksheets["activities"],
+                            user_id=current_user_id,
+                        )
+                        st.session_state["flash_success"] = (
+                            f"Strava 연동 해제 및 데이터 삭제가 완료되었습니다. "
+                            f"(토큰 {del_res['deleted_tokens']}건, 활동 기록 {del_res['deleted_activities']}건 삭제)"
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"데이터 삭제 중 오류가 발생했습니다: {exc}")
 
         with st.expander(
             "🛠️ Strava 연동 설정 점검 (오류 시 확인)",
@@ -1955,8 +2096,9 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
     if full_analysis["activities"].empty:
         st.info(
             "동기화된 라이딩 기록이 아직 없습니다. "
-            "좌측 사이드바에서 Strava 계정을 연동한 뒤 **Strava 라이딩 동기화** 버튼을 눌러 주세요."
+            "좌측 사이드바에서 **Connect with Strava**로 계정을 연동한 뒤 **Strava 라이딩 동기화** 버튼을 눌러 주세요."
         )
+        _render_privacy_and_strava_footer()
         return
 
     # -----------------------------------------------------------------------
@@ -2005,6 +2147,7 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
 
     if analyzed_df.empty:
         st.info(f"선택한 기간({period_label})에 해당하는 라이딩 기록이 없습니다. 우측 상단에서 분석 기간을 넓혀 보세요.")
+        _render_privacy_and_strava_footer()
         return
 
     # -----------------------------------------------------------------------
@@ -2262,6 +2405,7 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
 
     if filtered_df.empty:
         st.warning("검색어 또는 선택한 라이딩 유형에 일치하는 기록이 없습니다.")
+        _render_privacy_and_strava_footer()
         return
 
     # 필터링된 기록 요약 지표 및 추이 비교 차트
@@ -2337,6 +2481,7 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
     )
 
     st.dataframe(display_df, use_container_width=True, hide_index=True)
+    _render_privacy_and_strava_footer()
 
 
 def main() -> None:
