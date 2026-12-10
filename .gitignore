@@ -1,0 +1,27 @@
+# Streamlit 민감 설정 파일 (절대 커밋 금지)
+.streamlit/secrets.toml
+.streamlit/*.toml
+!.streamlit/secrets.toml.example
+
+# GCP 서비스 계정 키 등 민감 JSON 파일
+*.json
+*service*account*.json
+
+# Python 캐시 및 가상환경
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# 테스트 및 로컬 로그
+.pytest_cache/
+.coverage
+*.log
+
+# OS 및 에디터 임시 파일
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
