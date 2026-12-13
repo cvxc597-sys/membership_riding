@@ -16,11 +16,16 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+import importlib
+
 import numpy as np
 import pandas as pd
 import streamlit as st
 
 import analytics_engine as ae
+
+if not hasattr(ae, "estimate_single_activity_tss") or not hasattr(ae, "estimate_if_and_tss_arrays"):
+    ae = importlib.reload(ae)
 
 # ---------------------------------------------------------------------------
 # 상수 및 출처·컬럼 매핑 정의

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import importlib
 import logging
 import re
 import secrets
@@ -30,9 +31,24 @@ from gspread.exceptions import APIError
 from gspread.http_client import HTTPClient
 
 import analytics_engine as ae
-from app_navigation_ui import render_app_shell, render_bento_kpi_2x2
-from csv_import_module import render_csv_upload_panel
-from simulator_module import render_wkg_simulator
+import app_navigation_ui as _nav_mod
+import csv_import_module as _csv_mod
+import simulator_module as _sim_mod
+
+# Streamlit Cloud 핫리로드 시 sys.modules에 구버전 하위 모듈이 캐시되어 발생하는 AttributeError 자동 방지
+if not hasattr(ae, "estimate_if_and_tss_arrays") or not hasattr(ae, "estimate_single_activity_tss"):
+    ae = importlib.reload(ae)
+if not hasattr(_nav_mod, "ADMIN_NAV_ITEM"):
+    _nav_mod = importlib.reload(_nav_mod)
+if not hasattr(_csv_mod, "render_csv_upload_panel"):
+    _csv_mod = importlib.reload(_csv_mod)
+if not hasattr(_sim_mod, "render_wkg_simulator"):
+    _sim_mod = importlib.reload(_sim_mod)
+
+render_app_shell = _nav_mod.render_app_shell
+render_bento_kpi_2x2 = _nav_mod.render_bento_kpi_2x2
+render_csv_upload_panel = _csv_mod.render_csv_upload_panel
+render_wkg_simulator = _sim_mod.render_wkg_simulator
 
 logger = logging.getLogger(__name__)
 
@@ -1441,10 +1457,18 @@ def sync_strava_activities(
 
 
 def _parse_local_datetime_series(series: pd.Series) -> pd.Series:
-    """Strava start_date_local 문자열을 로컬 기준 naive datetime으로 안전하게 파싱한다."""
-    cleaned = series.astype(str).str.strip().str.replace("Z", "", regex=False)
-    parsed = pd.to_datetime(cleaned, errors="coerce")
-    if getattr(parsed.dt, "tz", None) is not None:
+    """혼합 포맷·타임존·결측치가 섞인 start_date_local을 항상 datetime64 naive Series로 안전 파싱한다."""
+    if hasattr(ae, "_parse_local_datetime"):
+        return ae._parse_local_datetime(series)
+    if series is None or len(series) == 0:
+        idx = series.index if isinstance(series, pd.Series) else None
+        return pd.Series(dtype="datetime64[ns]", index=idx)
+    cleaned = series.astype(str).str.strip().str.replace(r"(?:Z|[+-]\d{2}:?\d{2})$", "", regex=True)
+    try:
+        parsed = pd.to_datetime(cleaned, errors="coerce", format="mixed")
+    except TypeError:
+        parsed = pd.to_datetime(cleaned, errors="coerce")
+    if isinstance(parsed.dtype, pd.DatetimeTZDtype):
         parsed = parsed.dt.tz_localize(None)
     return parsed
 
@@ -1955,16 +1979,26 @@ def analyze_user_activities(
         if "est_tss" in df.columns
         else None
     )
-    intensity_factor, est_tss = ae.estimate_if_and_tss_arrays(
-        moving_time_s=moving_time_s,
-        effective_watts=effective_watts,
-        ftp_w=safe_ftp if safe_ftp > 0.0 else ae.DEFAULT_FTP_W,
-        average_heartrate=avg_hr,
-        max_heartrate=max_hr,
-        distance_m=df["distance_m"].to_numpy(dtype=float),
-        elevation_gain_m=elevation_m,
-        existing_tss=existing_tss_col,
-    )
+    tss_estimator = getattr(ae, "estimate_if_and_tss_arrays", None)
+    if callable(tss_estimator):
+        intensity_factor, est_tss = tss_estimator(
+            moving_time_s=moving_time_s,
+            effective_watts=effective_watts,
+            ftp_w=safe_ftp if safe_ftp > 0.0 else getattr(ae, "DEFAULT_FTP_W", 225.0),
+            average_heartrate=avg_hr,
+            max_heartrate=max_hr,
+            distance_m=df["distance_m"].to_numpy(dtype=float),
+            elevation_gain_m=elevation_m,
+            existing_tss=existing_tss_col,
+        )
+    else:
+        eff_ftp = safe_ftp if safe_ftp > 0.0 else 225.0
+        intensity_factor = np.where(effective_watts > 0.0, effective_watts / eff_ftp, 0.0)
+        est_tss = np.where(
+            (effective_watts > 0.0) & (moving_time_s > 0.0),
+            moving_time_h * (intensity_factor**2) * 100.0,
+            0.0,
+        )
 
     ride_style_list = [
         classify_ride_style(
@@ -2093,9 +2127,11 @@ def analyze_user_activities(
     }
 
 
-def filter_activities_by_period(activities_df: pd.DataFrame, period_label: str) -> pd.DataFrame:
+def filter_activities_by_period(activities_df: pd.DataFrame | None, period_label: str) -> pd.DataFrame:
     """선택한 기간 프리셋에 맞게 활동 DataFrame을 필터링한다."""
-    if activities_df.empty or period_label == "전체":
+    if activities_df is None or not isinstance(activities_df, pd.DataFrame) or activities_df.empty:
+        return pd.DataFrame(columns=WORKSHEET_SCHEMAS["activities"])
+    if period_label == "전체" or "start_date_local" not in activities_df.columns:
         return activities_df
 
     dt_series = _parse_local_datetime_series(activities_df["start_date_local"])
@@ -2309,15 +2345,20 @@ def _render_profile_editor_form(
     form_key: str,
 ) -> None:
     """신체/FTP/목표 체중/자전거 무게 수정 폼을 렌더링하고 저장한다."""
+    u_dict = user if isinstance(user, dict) else {}
+    cur_nick = str(u_dict.get("nickname") or u_dict.get("username") or "라이더")
+    cur_ftp_val = _safe_float(u_dict.get("ftp_w"), 225.0)
+    if cur_ftp_val <= 0.0:
+        cur_ftp_val = 225.0
     with st.form(form_key):
-        edit_nickname = st.text_input("닉네임", value=user["nickname"])
+        edit_nickname = st.text_input("닉네임", value=cur_nick)
         col1, col2 = st.columns(2)
         with col1:
             edit_ftp = st.number_input(
                 "FTP (W)",
                 min_value=50.0,
                 max_value=600.0,
-                value=float(user["ftp_w"]),
+                value=float(np.clip(cur_ftp_val, 50.0, 600.0)),
                 step=5.0,
             )
             edit_target_weight = st.number_input(
@@ -2384,17 +2425,19 @@ def render_view_home(
             form_key="home_profile_update_form",
         )
 
+    u_dict = user if isinstance(user, dict) else {}
+    uid_str = str(u_dict.get("user_id", "")).strip()
     pmc = ae.calculate_pmc_metrics(activities_df=user_raw_df, ftp_w=ftp_w)
     recent_30d_raw = filter_activities_by_period(user_raw_df, "최근 30일")
     recent_30d = analyze_user_activities(
         activities_df=recent_30d_raw,
-        user_id=user["user_id"],
+        user_id=uid_str,
         ftp_w=ftp_w,
         weight_kg=weight_kg,
     )
     all_analyzed = analyze_user_activities(
         activities_df=user_raw_df,
-        user_id=user["user_id"],
+        user_id=uid_str,
         ftp_w=ftp_w,
         weight_kg=weight_kg,
     )
@@ -2476,14 +2519,17 @@ def render_view_home(
         hl = all_analyzed["highlights"]
         pr_cols = st.columns(3)
         with pr_cols[0]:
-            ld = hl["longest_distance"]
-            st.metric("🛣️ 최장 거리 PR", f"{ld['distance_km']:.1f} km" if ld else "-", delta=ld["name"][:18] if ld else None, delta_color="off")
+            ld = hl.get("longest_distance") if isinstance(hl, dict) else None
+            ld_name = str(ld.get("name") or "")[:18] if isinstance(ld, dict) else None
+            st.metric("🛣️ 최장 거리 PR", f"{ld['distance_km']:.1f} km" if isinstance(ld, dict) else "-", delta=ld_name or None, delta_color="off")
         with pr_cols[1]:
-            he = hl["highest_elevation"]
-            st.metric("⛰️ 최다 고도 PR", f"{he['elevation_gain_m']:,.0f} m" if he else "-", delta=he["name"][:18] if he else None, delta_color="off")
+            he = hl.get("highest_elevation") if isinstance(hl, dict) else None
+            he_name = str(he.get("name") or "")[:18] if isinstance(he, dict) else None
+            st.metric("⛰️ 최다 고도 PR", f"{he['elevation_gain_m']:,.0f} m" if isinstance(he, dict) else "-", delta=he_name or None, delta_color="off")
         with pr_cols[2]:
-            hw = hl["highest_w_per_kg"]
-            st.metric("⚡ 최고 W/kg PR", f"{hw['w_per_kg']:.2f} W/kg" if hw else "파워 없음", delta=hw["name"][:18] if hw else None, delta_color="off")
+            hw = hl.get("highest_w_per_kg") if isinstance(hl, dict) else None
+            hw_name = str(hw.get("name") or "")[:18] if isinstance(hw, dict) else None
+            st.metric("⚡ 최고 W/kg PR", f"{hw['w_per_kg']:.2f} W/kg" if isinstance(hw, dict) else "파워 없음", delta=hw_name or None, delta_color="off")
 
 
 def render_view_power(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:

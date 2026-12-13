@@ -8,7 +8,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
+import re
 from typing import Any
 
 import numpy as np
@@ -80,12 +81,73 @@ def _safe_positive_float(value: Any, default: float) -> float:
         return float(default)
 
 
+def _normalize_single_local_datetime_text(val: Any) -> Any:
+    """개별 날짜 셀 문자열에서 한국어 오전/오후 및 로컬 타임존 접미사를 제거해 naive 문자열로 정제한다."""
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return pd.NaT
+    if isinstance(val, (pd.Timestamp, datetime)):
+        ts = pd.Timestamp(val)
+        return ts.tz_localize(None) if ts.tzinfo is not None else ts
+
+    raw = str(val).strip()
+    if not raw or raw.lower() in {"nan", "nat", "none", "null", "--", "-"}:
+        return pd.NaT
+
+    is_pm = "오후" in raw
+    is_am = "오전" in raw
+    if is_pm or is_am:
+        kor = raw.replace("오전", " ").replace("오후", " ")
+        kor = re.sub(r"(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일", r"\1-\2-\3", kor)
+        kor = re.sub(r"(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?", r"\1-\2-\3", kor)
+        kor = re.sub(r"\s+", " ", kor).strip()
+        ts_kor = pd.to_datetime(kor, errors="coerce")
+        if pd.isna(ts_kor):
+            return pd.NaT
+        if ts_kor.tzinfo is not None:
+            ts_kor = ts_kor.tz_localize(None)
+        if is_pm and ts_kor.hour < 12:
+            ts_kor = ts_kor + timedelta(hours=12)
+        elif is_am and ts_kor.hour == 12:
+            ts_kor = ts_kor - timedelta(hours=12)
+        return ts_kor
+
+    # 로컬 시각 문자열 끝에 붙은 'Z' 또는 '+09:00'/'-05:00' 오프셋을 제거해 혼합 타임존 충돌 방지
+    stripped = re.sub(r"(?:Z|[+-]\d{2}:?\d{2})$", "", raw).strip()
+    stripped = re.sub(r"^(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?", r"\1-\2-\3", stripped)
+    return stripped
+
+
 def _parse_local_datetime(series: pd.Series) -> pd.Series:
-    """Strava start_date_local 문자열을 로컬 기준 naive datetime으로 안전하게 파싱한다."""
-    cleaned = series.astype(str).str.strip().str.replace("Z", "", regex=False)
-    parsed = pd.to_datetime(cleaned, errors="coerce")
-    if getattr(parsed.dt, "tz", None) is not None:
-        parsed = parsed.dt.tz_localize(None)
+    """혼합 포맷·타임존·결측치가 섞인 날짜 Series를 항상 datetime64 naive Series로 안전 변환한다."""
+    if series is None or len(series) == 0:
+        idx = series.index if isinstance(series, pd.Series) else None
+        return pd.Series(dtype="datetime64[ns]", index=idx)
+
+    normalized = series.map(_normalize_single_local_datetime_text)
+    try:
+        parsed = pd.to_datetime(normalized, errors="coerce", format="mixed")
+    except TypeError:
+        parsed = pd.to_datetime(normalized, errors="coerce")
+    except ValueError:
+        parsed = pd.to_datetime(normalized, errors="coerce", utc=True)
+
+    if isinstance(parsed.dtype, pd.DatetimeTZDtype):
+        return parsed.dt.tz_localize(None)
+
+    if not pd.api.types.is_datetime64_any_dtype(parsed):
+        # object dtype 폴백 시 .dt 접근자를 호출하지 않고 원소별로 naive Timestamp 변환
+        def _to_naive_ts(x: Any) -> Any:
+            if x is None or pd.isna(x):
+                return pd.NaT
+            ts = pd.to_datetime(x, errors="coerce")
+            if pd.isna(ts):
+                return pd.NaT
+            return ts.tz_localize(None) if getattr(ts, "tzinfo", None) is not None else ts
+
+        parsed = pd.to_datetime(parsed.map(_to_naive_ts), errors="coerce")
+        if isinstance(parsed.dtype, pd.DatetimeTZDtype):
+            parsed = parsed.dt.tz_localize(None)
+
     return parsed
 
 
