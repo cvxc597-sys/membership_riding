@@ -46,6 +46,8 @@ ACTIVITIES_SCHEMA_COLUMNS: list[str] = [
     "max_heartrate",
 ]
 
+CSV_EXPANDER_LABEL: str = "📂 라이딩 CSV 파일 업로드 (Garmin / Zwift / MyWhoosh)"
+
 CSV_SOURCE_OPTIONS: list[str] = [
     "자동 감지",
     "마이우쉬 CSV",
@@ -1743,16 +1745,15 @@ def render_csv_upload_panel(
     read_latest_activities_fn: Callable[[Any], pd.DataFrame],
     clear_cache_fn: Callable[[], None] | None = None,
     format_error_fn: Callable[[Exception], str] | None = None,
-    default_expanded: bool = False,
+    expanded: bool = False,
 ) -> None:
-    """대시보드 내 CSV 파일 업로드, 요약·행 미리보기, 확정 반영 버튼 UI를 렌더링한다."""
+    """메뉴 버튼 사이에 자연스럽게 어우러지는 접이식 CSV 업로드·미리보기·확정 저장 UI를 렌더링한다."""
     user_id = str(user.get("user_id", "")).strip()
     uploader_nonce = int(st.session_state.get("csv_uploader_nonce", 0))
-    force_expand = bool(st.session_state.pop("expand_csv_uploader_once", False))
 
     with st.expander(
-        "📂 마이우쉬 · 즈위프트 · 가민 CSV 파일 업로드 (외부 기록 통합)",
-        expanded=bool(default_expanded or force_expand),
+        CSV_EXPANDER_LABEL,
+        expanded=bool(expanded),
     ):
         st.caption(
             "**MyWhoosh**, **Zwift**, **Garmin** 활동 요약 CSV 또는 FIT→CSV 변환 파일을 업로드하면 "

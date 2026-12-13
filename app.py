@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import importlib
+import inspect
 import logging
 import re
 import secrets
@@ -35,12 +36,15 @@ import app_navigation_ui as _nav_mod
 import csv_import_module as _csv_mod
 import simulator_module as _sim_mod
 
-# Streamlit Cloud 핫리로드 시 sys.modules에 구버전 하위 모듈이 캐시되어 발생하는 AttributeError 자동 방지
+# Streamlit Cloud 핫리로드 시 sys.modules에 구버전 하위 모듈이 캐시되어 발생하는 오류 자동 방지
 if not hasattr(ae, "estimate_if_and_tss_arrays") or not hasattr(ae, "estimate_single_activity_tss"):
     ae = importlib.reload(ae)
-if not hasattr(_nav_mod, "ADMIN_NAV_ITEM"):
+if (
+    not hasattr(_nav_mod, "ADMIN_NAV_ITEM")
+    or "between_sim_and_zones_renderer" not in inspect.signature(_nav_mod.render_app_shell).parameters
+):
     _nav_mod = importlib.reload(_nav_mod)
-if not hasattr(_csv_mod, "render_csv_upload_panel"):
+if not hasattr(_csv_mod, "CSV_EXPANDER_LABEL"):
     _csv_mod = importlib.reload(_csv_mod)
 if not hasattr(_sim_mod, "render_wkg_simulator"):
     _sim_mod = importlib.reload(_sim_mod)
@@ -2499,8 +2503,8 @@ def render_view_home(
             st.info(msg)
     else:
         st.info(
-            "저장된 라이딩 기록이 아직 없습니다. 상단 **🚴 라이딩 로그**에서 Strava 연동·동기화 또는 "
-            "**마이우쉬·즈위프트·가민 CSV 파일 업로드**를 진행하거나, **🎯 W/kg 시뮬레이터**를 먼저 이용해 보세요."
+            "저장된 라이딩 기록이 아직 없습니다. 상단 메뉴의 **📂 라이딩 CSV 파일 업로드 (Garmin / Zwift / MyWhoosh)** 또는 "
+            "**🚴 라이딩 로그**의 Strava 연동·동기화를 진행하거나, **🎯 W/kg 시뮬레이터**를 먼저 이용해 보세요."
         )
 
     # 최근 라이딩 1줄 요약 + 기간 PR 하이라이트
@@ -2839,7 +2843,7 @@ def render_view_logs(
     ftp_w = float(safe_profile["ftp_w"])
     weight_kg = float(safe_profile["weight_kg"])
 
-    st.subheader("🚴 라이딩 로그 · CSV 업로드 & 업힐 코스 검색")
+    st.subheader("🚴 라이딩 로그 & 업힐 코스 검색")
 
     # 상단 Strava 동기화 액션 바
     with st.container(border=True):
@@ -2876,25 +2880,17 @@ def render_view_logs(
                         except Exception as exc:
                             st.error(f"활동 동기화 실패: {_format_friendly_operational_error(exc)}")
         else:
-            st.warning("아직 Strava 계정이 연동되지 않았습니다. 아래 버튼으로 연동하거나 CSV 파일을 직접 업로드할 수 있습니다.")
+            st.warning(
+                "아직 Strava 계정이 연동되지 않았습니다. 아래 버튼으로 연동하거나 상단 메뉴의 "
+                "**📂 라이딩 CSV 파일 업로드 (Garmin / Zwift / MyWhoosh)**를 이용해 기록을 추가할 수 있습니다."
+            )
             st.link_button("🟠 Connect with Strava", auth_url, width="stretch", type="primary")
 
-    # 마이우쉬 · 즈위프트 · 가민 CSV 파일 업로드 및 미리보기/확정 저장 패널
-    render_csv_upload_panel(
-        activities_ws=worksheets["activities"],
-        user=user,
-        ftp_w=ftp_w,
-        existing_user_activities_df=user_raw_df,
-        read_latest_activities_fn=lambda ws: read_worksheet_df(
-            ws, WORKSHEET_SCHEMAS["activities"], use_cache=False
-        ),
-        clear_cache_fn=clear_sheets_cache,
-        format_error_fn=_format_friendly_operational_error,
-        default_expanded=bool(user_raw_df is None or user_raw_df.empty),
-    )
-
     if user_raw_df is None or user_raw_df.empty:
-        st.info("저장된 라이딩 활동이 없습니다. 위에서 Strava 동기화 또는 CSV 파일 업로드를 진행해 주세요.")
+        st.info(
+            "저장된 라이딩 활동이 없습니다. 위 **Strava 연동·동기화** 또는 상단 메뉴의 "
+            "**📂 라이딩 CSV 파일 업로드 (Garmin / Zwift / MyWhoosh)**를 이용해 주세요."
+        )
         return
 
     # 기간 + 키워드 + 유형 + 업힐 프리셋 필터
@@ -3354,15 +3350,6 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
             st.warning("아직 Strava 계정이 연동되지 않았습니다.")
             st.link_button("🟠 Connect with Strava", auth_url, width="stretch", type="primary")
 
-        if st.button(
-            "📂 마이우쉬·즈위프트·가민 CSV 업로드",
-            width="stretch",
-            key="sidebar_open_csv_uploader_btn",
-        ):
-            st.session_state["active_app_view"] = "logs"
-            st.session_state["expand_csv_uploader_once"] = True
-            st.rerun()
-
         with st.expander("🗑️ Strava 연동 해제 및 내 데이터 삭제"):
             st.caption(
                 "Strava 연동 권한을 해제하고, 이 앱에 저장된 본인의 Strava 토큰 및 모든 라이딩 기록을 영구 삭제합니다. "
@@ -3465,14 +3452,31 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
             raw_activities_df=raw_activities_df,
         )
 
+    user_ftp_for_shell = float(user.get("ftp_w", 225.0) or 225.0)
+
+    def _render_nav_csv_uploader() -> None:
+        render_csv_upload_panel(
+            activities_ws=worksheets["activities"],
+            user=user,
+            ftp_w=user_ftp_for_shell,
+            existing_user_activities_df=user_raw_df,
+            read_latest_activities_fn=lambda ws: read_worksheet_df(
+                ws, WORKSHEET_SCHEMAS["activities"], use_cache=False
+            ),
+            clear_cache_fn=clear_sheets_cache,
+            format_error_fn=_format_friendly_operational_error,
+            expanded=False,
+        )
+
     render_app_shell(
         view_handlers=view_handlers,
         rider_name=str(user.get("nickname") or user.get("username") or "라이더"),
-        ftp=float(user.get("ftp_w", 225.0) or 225.0),
+        ftp=user_ftp_for_shell,
         weight_kg=current_weight,
         target_weight_kg=current_target_weight,
         bike_weight_kg=bike_weight_kg,
         is_admin=is_admin,
+        between_sim_and_zones_renderer=_render_nav_csv_uploader,
     )
 
     _render_privacy_and_strava_footer()

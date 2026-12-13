@@ -147,6 +147,21 @@ div[data-testid="stButton"] > button[data-testid="stBaseButton-secondary"]:hover
     color: #FFFFFF !important;
 }
 
+/* 메뉴 버튼 사이에 배치되는 컴팩트 CSV 업로드 Expander 조화 스타일 */
+div[data-testid="stExpander"] {
+    border-radius: 12px !important;
+}
+div[data-testid="stExpander"] details {
+    border-radius: 12px !important;
+    border: 1px solid #334155 !important;
+}
+div[data-testid="stExpander"] summary {
+    padding-top: 0.48rem !important;
+    padding-bottom: 0.48rem !important;
+    font-weight: 600 !important;
+    font-size: 0.88rem !important;
+}
+
 /* 2x2 바둑판 벤토 KPI 카드 그리드 (모바일·PC 공통 2열 유지) */
 .bento-grid-2x2 {
     display: grid;
@@ -223,8 +238,26 @@ div[data-testid="stButton"] > button[data-testid="stBaseButton-secondary"]:hover
 # ---------------------------------------------------------------------------
 
 
-def render_segmented_nav(is_admin: bool = False) -> str:
-    """3열 x 2행(총 6개) 버튼 그리드(관리자는 하단 전용 메뉴 포함)를 렌더링하고 현재 활성 뷰 키를 반환한다."""
+def _render_single_nav_button(item: dict[str, str], current_view: str) -> None:
+    """단일 네비게이션 메뉴 버튼을 렌더링하고 클릭 시 활성 뷰를 전환한다."""
+    key = item["key"]
+    is_active = current_view == key
+    if st.button(
+        item["label"],
+        key=f"nav_btn_{key}",
+        type="primary" if is_active else "secondary",
+        width="stretch",
+    ):
+        if not is_active:
+            st.session_state["active_app_view"] = key
+            st.rerun()
+
+
+def render_segmented_nav(
+    is_admin: bool = False,
+    between_sim_and_zones_renderer: Callable[[], None] | None = None,
+) -> str:
+    """메뉴 버튼들과 'W/kg 시뮬레이터'~'훈련 처방 & 존' 사이 슬롯을 렌더링하고 현재 활성 뷰 키를 반환한다."""
     valid_keys = {item["key"] for item in NAV_ITEMS}
     if is_admin:
         valid_keys.add(ADMIN_NAV_ITEM["key"])
@@ -232,36 +265,30 @@ def render_segmented_nav(is_admin: bool = False) -> str:
         st.session_state["active_app_view"] = "home"
     current_view = str(st.session_state["active_app_view"])
 
-    # 1행 (home, power, load) / 2행 (sim, zones, logs)
-    for row_start in (0, 3):
-        cols = st.columns(3, gap="small")
-        for idx, item in enumerate(NAV_ITEMS[row_start : row_start + 3]):
-            key = item["key"]
-            is_active = current_view == key
-            with cols[idx]:
-                if st.button(
-                    item["label"],
-                    key=f"nav_btn_{key}",
-                    type="primary" if is_active else "secondary",
-                    width="stretch",
-                ):
-                    if not is_active:
-                        st.session_state["active_app_view"] = key
-                        st.rerun()
+    item_by_key = {item["key"]: item for item in NAV_ITEMS}
+
+    # 1행: 홈 요약 / 파워 프로파일 / 체력 & 폼
+    top_cols = st.columns(3, gap="small")
+    for idx, nav_key in enumerate(("home", "power", "load")):
+        with top_cols[idx]:
+            _render_single_nav_button(item_by_key[nav_key], current_view)
+
+    # 중간 메뉴: '🎯 W/kg 시뮬레이터' 버튼
+    _render_single_nav_button(item_by_key["sim"], current_view)
+
+    # '🎯 W/kg 시뮬레이터' 바로 아래, '🔥 훈련 처방 & 존' 바로 위 슬롯 (CSV 파일 업로드 Expander)
+    if callable(between_sim_and_zones_renderer):
+        between_sim_and_zones_renderer()
+
+    # 하단 메뉴: '🔥 훈련 처방 & 존' / '🚴 라이딩 로그'
+    bottom_cols = st.columns(2, gap="small")
+    for idx, nav_key in enumerate(("zones", "logs")):
+        with bottom_cols[idx]:
+            _render_single_nav_button(item_by_key[nav_key], current_view)
 
     # 관리자 전용 회원 관리 메뉴 버튼 (일반 회원에게는 미노출)
     if is_admin:
-        admin_key = ADMIN_NAV_ITEM["key"]
-        is_admin_active = current_view == admin_key
-        if st.button(
-            ADMIN_NAV_ITEM["label"],
-            key=f"nav_btn_{admin_key}",
-            type="primary" if is_admin_active else "secondary",
-            width="stretch",
-        ):
-            if not is_admin_active:
-                st.session_state["active_app_view"] = admin_key
-                st.rerun()
+        _render_single_nav_button(ADMIN_NAV_ITEM, current_view)
 
     return str(st.session_state.get("active_app_view", "home"))
 
@@ -316,8 +343,9 @@ def render_app_shell(
     target_weight_kg: float | None = None,
     bike_weight_kg: float = 7.4,
     is_admin: bool = False,
+    between_sim_and_zones_renderer: Callable[[], None] | None = None,
 ) -> str:
-    """상단 프로필 헤더 + 3x2 세그먼트 버튼을 렌더링하고, 선택된 단일 뷰 핸들러 1개만 실행한다."""
+    """상단 프로필 헤더 + 메뉴 버튼(중간 CSV 업로더 슬롯 포함)을 렌더링하고 선택된 단일 뷰 핸들러만 실행한다."""
     inject_app_shell_css()
 
     safe_ftp = float(ftp) if ftp and float(ftp) > 0 else 225.0
@@ -343,7 +371,10 @@ def render_app_shell(
     )
     st.markdown(header_html, unsafe_allow_html=True)
 
-    active_key = render_segmented_nav(is_admin=is_admin)
+    active_key = render_segmented_nav(
+        is_admin=is_admin,
+        between_sim_and_zones_renderer=between_sim_and_zones_renderer,
+    )
     if active_key == ADMIN_NAV_ITEM["key"] and not is_admin:
         active_key = "home"
         st.session_state["active_app_view"] = "home"
