@@ -31,6 +31,7 @@ from gspread.http_client import HTTPClient
 
 import analytics_engine as ae
 from app_navigation_ui import render_app_shell, render_bento_kpi_2x2
+from csv_import_module import render_csv_upload_panel
 from simulator_module import render_wkg_simulator
 
 logger = logging.getLogger(__name__)
@@ -1940,6 +1941,7 @@ def analyze_user_activities(
     weighted_watts = df["weighted_average_watts"].to_numpy(dtype=float)
     effective_watts = np.where(weighted_watts > 0.0, weighted_watts, avg_watts)
     avg_hr = df["average_heartrate"].to_numpy(dtype=float)
+    max_hr = df["max_heartrate"].to_numpy(dtype=float)
 
     avg_speed_kmh = np.where(moving_time_h > 0.0, distance_km / moving_time_h, 0.0)
 
@@ -1948,16 +1950,21 @@ def analyze_user_activities(
     else:
         w_per_kg = np.full(len(df), np.nan, dtype=float)
 
-    if safe_ftp > 0.0:
-        intensity_factor = np.where(effective_watts > 0.0, effective_watts / safe_ftp, 0.0)
-        est_tss = np.where(
-            (effective_watts > 0.0) & (moving_time_s > 0.0),
-            moving_time_h * (intensity_factor ** 2) * 100.0,
-            0.0,
-        )
-    else:
-        intensity_factor = np.zeros(len(df), dtype=float)
-        est_tss = np.zeros(len(df), dtype=float)
+    existing_tss_col = (
+        pd.to_numeric(df["est_tss"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        if "est_tss" in df.columns
+        else None
+    )
+    intensity_factor, est_tss = ae.estimate_if_and_tss_arrays(
+        moving_time_s=moving_time_s,
+        effective_watts=effective_watts,
+        ftp_w=safe_ftp if safe_ftp > 0.0 else ae.DEFAULT_FTP_W,
+        average_heartrate=avg_hr,
+        max_heartrate=max_hr,
+        distance_m=df["distance_m"].to_numpy(dtype=float),
+        elevation_gain_m=elevation_m,
+        existing_tss=existing_tss_col,
+    )
 
     ride_style_list = [
         classify_ride_style(
@@ -2449,8 +2456,8 @@ def render_view_home(
             st.info(msg)
     else:
         st.info(
-            "동기화된 라이딩 기록이 아직 없습니다. 상단 **🚴 라이딩 로그**에서 Strava를 연동·동기화하거나, "
-            "**🎯 W/kg 시뮬레이터**·**⚡ 파워 프로파일**에서 먼저 시뮬레이션을 시작해 보세요."
+            "저장된 라이딩 기록이 아직 없습니다. 상단 **🚴 라이딩 로그**에서 Strava 연동·동기화 또는 "
+            "**마이우쉬·즈위프트·가민 CSV 파일 업로드**를 진행하거나, **🎯 W/kg 시뮬레이터**를 먼저 이용해 보세요."
         )
 
     # 최근 라이딩 1줄 요약 + 기간 PR 하이라이트
@@ -2786,7 +2793,7 @@ def render_view_logs(
     ftp_w = float(safe_profile["ftp_w"])
     weight_kg = float(safe_profile["weight_kg"])
 
-    st.subheader("🚴 Strava 라이딩 로그 & 업힐 코스 검색")
+    st.subheader("🚴 라이딩 로그 · CSV 업로드 & 업힐 코스 검색")
 
     # 상단 Strava 동기화 액션 바
     with st.container(border=True):
@@ -2823,11 +2830,25 @@ def render_view_logs(
                         except Exception as exc:
                             st.error(f"활동 동기화 실패: {_format_friendly_operational_error(exc)}")
         else:
-            st.warning("아직 Strava 계정이 연동되지 않았습니다. 아래 버튼으로 먼저 연동해 주세요.")
+            st.warning("아직 Strava 계정이 연동되지 않았습니다. 아래 버튼으로 연동하거나 CSV 파일을 직접 업로드할 수 있습니다.")
             st.link_button("🟠 Connect with Strava", auth_url, width="stretch", type="primary")
 
+    # 마이우쉬 · 즈위프트 · 가민 CSV 파일 업로드 및 미리보기/확정 저장 패널
+    render_csv_upload_panel(
+        activities_ws=worksheets["activities"],
+        user=user,
+        ftp_w=ftp_w,
+        existing_user_activities_df=user_raw_df,
+        read_latest_activities_fn=lambda ws: read_worksheet_df(
+            ws, WORKSHEET_SCHEMAS["activities"], use_cache=False
+        ),
+        clear_cache_fn=clear_sheets_cache,
+        format_error_fn=_format_friendly_operational_error,
+        default_expanded=bool(user_raw_df is None or user_raw_df.empty),
+    )
+
     if user_raw_df is None or user_raw_df.empty:
-        st.info("동기화된 라이딩 활동이 없습니다. Strava 연동 후 동기화 버튼을 눌러 주세요.")
+        st.info("저장된 라이딩 활동이 없습니다. 위에서 Strava 동기화 또는 CSV 파일 업로드를 진행해 주세요.")
         return
 
     # 기간 + 키워드 + 유형 + 업힐 프리셋 필터
@@ -3286,6 +3307,15 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
         else:
             st.warning("아직 Strava 계정이 연동되지 않았습니다.")
             st.link_button("🟠 Connect with Strava", auth_url, width="stretch", type="primary")
+
+        if st.button(
+            "📂 마이우쉬·즈위프트·가민 CSV 업로드",
+            width="stretch",
+            key="sidebar_open_csv_uploader_btn",
+        ):
+            st.session_state["active_app_view"] = "logs"
+            st.session_state["expand_csv_uploader_once"] = True
+            st.rerun()
 
         with st.expander("🗑️ Strava 연동 해제 및 내 데이터 삭제"):
             st.caption(

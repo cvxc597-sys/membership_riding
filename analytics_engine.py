@@ -89,6 +89,128 @@ def _parse_local_datetime(series: pd.Series) -> pd.Series:
     return parsed
 
 
+def estimate_if_and_tss_arrays(
+    moving_time_s: np.ndarray | pd.Series,
+    effective_watts: np.ndarray | pd.Series,
+    ftp_w: float,
+    average_heartrate: np.ndarray | pd.Series | None = None,
+    max_heartrate: np.ndarray | pd.Series | None = None,
+    distance_m: np.ndarray | pd.Series | None = None,
+    elevation_gain_m: np.ndarray | pd.Series | None = None,
+    existing_if: np.ndarray | pd.Series | None = None,
+    existing_tss: np.ndarray | pd.Series | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """유효파워/FTP 기반 IF·추정 TSS를 계산하고, 파워 미보유 행은 심박·속도 기반 폴백으로 채운다.
+
+    우선순위:
+    1. existing_tss > 0 이면 해당 TSS 유지 (IF는 파워 기반 또는 TSS 역산)
+    2. effective_watts > 0 & ftp_w > 0 이면 표준 공식: moving_time_h * (eff_w / ftp_w)^2 * 100
+    3. 파워 미보유 & average_heartrate > 0 이면 역치심박(LTHR≈0.88*HRmax) 대비 심박 비율 폴백
+    4. 파워·심박 모두 미보유 & moving_time_s > 0 이면 평균속도+경사도(또는 실내 기본 강도 0.65) 폴백
+    """
+    safe_ftp = _safe_positive_float(ftp_w, DEFAULT_FTP_W)
+    sec_arr = np.maximum(np.asarray(moving_time_s, dtype=float), 0.0)
+    n_rows = len(sec_arr)
+    if n_rows == 0:
+        return np.zeros(0, dtype=float), np.zeros(0, dtype=float)
+
+    moving_h = sec_arr / 3600.0
+    eff_w = np.maximum(np.asarray(effective_watts, dtype=float), 0.0)
+    avg_hr = (
+        np.maximum(np.asarray(average_heartrate, dtype=float), 0.0)
+        if average_heartrate is not None
+        else np.zeros(n_rows, dtype=float)
+    )
+    max_hr = (
+        np.maximum(np.asarray(max_heartrate, dtype=float), 0.0)
+        if max_heartrate is not None
+        else np.zeros(n_rows, dtype=float)
+    )
+    dist_km = (
+        np.maximum(np.asarray(distance_m, dtype=float), 0.0) / 1000.0
+        if distance_m is not None
+        else np.zeros(n_rows, dtype=float)
+    )
+    elev_m = (
+        np.maximum(np.asarray(elevation_gain_m, dtype=float), 0.0)
+        if elevation_gain_m is not None
+        else np.zeros(n_rows, dtype=float)
+    )
+
+    # 1) 파워 기반 표준 IF
+    power_if = np.where((eff_w > 0.0) & (safe_ftp > 0.0), eff_w / safe_ftp, 0.0)
+
+    # 2) 심박 기반 폴백 IF (LTHR ≈ 0.88 * 유효 최대심박)
+    est_hr_max = np.where(
+        max_hr >= np.maximum(avg_hr, 140.0),
+        max_hr,
+        np.maximum(185.0, avg_hr * 1.12),
+    )
+    lthr = np.maximum(est_hr_max * 0.88, 120.0)
+    hr_if = np.where(avg_hr > 0.0, np.clip(avg_hr / lthr, 0.45, 1.15), 0.0)
+
+    # 3) 이동시간 + 평균속도/경사도 기반 폴백 IF (거리 0인 실내 세션은 0.65 유산소 기본값)
+    speed_kmh = np.where(moving_h > 0.0, dist_km / moving_h, 0.0)
+    elev_per_km = np.where(dist_km > 0.0, elev_m / dist_km, 0.0)
+    eq_flat_speed = speed_kmh + elev_per_km * 0.45
+    speed_if = np.where(
+        (moving_h > 0.0) & (dist_km > 0.0),
+        np.clip(0.75 * (eq_flat_speed / 27.0), 0.45, 1.10),
+        np.where(moving_h > 0.0, 0.65, 0.0),
+    )
+
+    fallback_if = np.where(power_if > 0.0, power_if, np.where(hr_if > 0.0, hr_if, speed_if))
+
+    if existing_if is not None:
+        ex_if = np.maximum(np.nan_to_num(np.asarray(existing_if, dtype=float), nan=0.0), 0.0)
+        if_arr = np.where(ex_if > 0.0, ex_if, fallback_if)
+    else:
+        if_arr = fallback_if
+
+    computed_tss = np.where((if_arr > 0.0) & (moving_h > 0.0), moving_h * (if_arr**2) * 100.0, 0.0)
+
+    if existing_tss is not None:
+        ex_tss = np.maximum(np.nan_to_num(np.asarray(existing_tss, dtype=float), nan=0.0), 0.0)
+        tss_arr = np.where(ex_tss > 0.0, ex_tss, computed_tss)
+        # 명시적 TSS만 있고 IF가 0인 경우 시간으로부터 IF 역산 보완
+        inferred_if = np.where(
+            (ex_tss > 0.0) & (moving_h > 0.0),
+            np.clip(np.sqrt(ex_tss / np.maximum(moving_h * 100.0, 1e-6)), 0.35, 1.50),
+            0.0,
+        )
+        if_arr = np.where(if_arr > 0.0, if_arr, inferred_if)
+    else:
+        tss_arr = computed_tss
+
+    return if_arr, tss_arr
+
+
+def estimate_single_activity_tss(
+    moving_time_s: float,
+    average_watts: float,
+    weighted_average_watts: float,
+    ftp_w: float,
+    average_heartrate: float = 0.0,
+    max_heartrate: float = 0.0,
+    distance_m: float = 0.0,
+    elevation_gain_m: float = 0.0,
+    explicit_tss: float = 0.0,
+) -> float:
+    """단일 활동의 추정 TSS(파워 미보유 시 심박·속도 폴백 포함)를 계산해 반환한다."""
+    eff_w = float(weighted_average_watts) if float(weighted_average_watts or 0.0) > 0.0 else float(average_watts or 0.0)
+    _, tss_arr = estimate_if_and_tss_arrays(
+        moving_time_s=np.array([float(moving_time_s or 0.0)]),
+        effective_watts=np.array([max(eff_w, 0.0)]),
+        ftp_w=ftp_w,
+        average_heartrate=np.array([float(average_heartrate or 0.0)]),
+        max_heartrate=np.array([float(max_heartrate or 0.0)]),
+        distance_m=np.array([float(distance_m or 0.0)]),
+        elevation_gain_m=np.array([float(elevation_gain_m or 0.0)]),
+        existing_tss=np.array([float(explicit_tss or 0.0)]),
+    )
+    return round(float(tss_arr[0]), 1)
+
+
 def _prepare_activities_frame(
     activities_df: pd.DataFrame | None,
     ftp_w: float,
@@ -164,23 +286,39 @@ def _prepare_activities_frame(
         eff_w = np.where(weighted_w > 0.0, weighted_w, avg_w)
     df["effective_watts"] = eff_w
 
-    # IF (Intensity Factor) 계산: 기존 양수 IF 우선, 없으면 effective_watts / FTP
-    computed_if = np.where(eff_w > 0.0, eff_w / safe_ftp, 0.0)
-    if "intensity_factor" in df.columns:
-        existing_if = pd.to_numeric(df["intensity_factor"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
-        if_arr = np.where(existing_if > 0.0, existing_if, computed_if)
-    else:
-        if_arr = computed_if
-    df["intensity_factor"] = if_arr
+    avg_hr_arr = (
+        pd.to_numeric(df["average_heartrate"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        if "average_heartrate" in df.columns
+        else np.zeros(len(df), dtype=float)
+    )
+    max_hr_arr = (
+        pd.to_numeric(df["max_heartrate"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        if "max_heartrate" in df.columns
+        else np.zeros(len(df), dtype=float)
+    )
+    existing_if_arr = (
+        pd.to_numeric(df["intensity_factor"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        if "intensity_factor" in df.columns
+        else None
+    )
+    existing_tss_arr = (
+        pd.to_numeric(df["est_tss"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        if "est_tss" in df.columns
+        else None
+    )
 
-    # 추정 TSS 계산: 기존 양수 est_tss 우선, 없으면 moving_time_h * IF^2 * 100
-    moving_h = df["moving_time_h"].to_numpy(dtype=float)
-    computed_tss = np.where((if_arr > 0.0) & (moving_h > 0.0), moving_h * (if_arr ** 2) * 100.0, 0.0)
-    if "est_tss" in df.columns:
-        existing_tss = pd.to_numeric(df["est_tss"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
-        tss_arr = np.where(existing_tss > 0.0, existing_tss, computed_tss)
-    else:
-        tss_arr = computed_tss
+    if_arr, tss_arr = estimate_if_and_tss_arrays(
+        moving_time_s=df["moving_time_s"].to_numpy(dtype=float),
+        effective_watts=eff_w,
+        ftp_w=safe_ftp,
+        average_heartrate=avg_hr_arr,
+        max_heartrate=max_hr_arr,
+        distance_m=(df["distance_km"].to_numpy(dtype=float) * 1000.0),
+        elevation_gain_m=df["elevation_gain_m"].to_numpy(dtype=float),
+        existing_if=existing_if_arr,
+        existing_tss=existing_tss_arr,
+    )
+    df["intensity_factor"] = if_arr
     df["est_tss"] = tss_arr
 
     return df
