@@ -40,7 +40,7 @@ import simulator_module as _sim_mod
 if not hasattr(ae, "estimate_if_and_tss_arrays") or not hasattr(ae, "estimate_single_activity_tss"):
     ae = importlib.reload(ae)
 if (
-    not hasattr(_nav_mod, "ADMIN_NAV_ITEM")
+    not hasattr(_nav_mod, "CSV_UPLOAD_NAV_ITEM")
     or "between_sim_and_zones_renderer" not in inspect.signature(_nav_mod.render_app_shell).parameters
 ):
     _nav_mod = importlib.reload(_nav_mod)
@@ -2503,7 +2503,7 @@ def render_view_home(
             st.info(msg)
     else:
         st.info(
-            "저장된 라이딩 기록이 아직 없습니다. 상단 메뉴의 **📂 라이딩 CSV 파일 업로드 (Garmin / Zwift / MyWhoosh)** 또는 "
+            "저장된 라이딩 기록이 아직 없습니다. 상단 메뉴의 **📂 CSV 파일 업로드** 버튼 또는 "
             "**🚴 라이딩 로그**의 Strava 연동·동기화를 진행하거나, **🎯 W/kg 시뮬레이터**를 먼저 이용해 보세요."
         )
 
@@ -2882,14 +2882,14 @@ def render_view_logs(
         else:
             st.warning(
                 "아직 Strava 계정이 연동되지 않았습니다. 아래 버튼으로 연동하거나 상단 메뉴의 "
-                "**📂 라이딩 CSV 파일 업로드 (Garmin / Zwift / MyWhoosh)**를 이용해 기록을 추가할 수 있습니다."
+                "**📂 CSV 파일 업로드** 버튼을 눌러 기록을 추가할 수 있습니다."
             )
             st.link_button("🟠 Connect with Strava", auth_url, width="stretch", type="primary")
 
     if user_raw_df is None or user_raw_df.empty:
         st.info(
             "저장된 라이딩 활동이 없습니다. 위 **Strava 연동·동기화** 또는 상단 메뉴의 "
-            "**📂 라이딩 CSV 파일 업로드 (Garmin / Zwift / MyWhoosh)**를 이용해 주세요."
+            "**📂 CSV 파일 업로드** 버튼을 이용해 주세요."
         )
         return
 

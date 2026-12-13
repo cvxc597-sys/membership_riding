@@ -26,6 +26,7 @@ NAV_ITEMS: list[dict[str, str]] = [
 ]
 
 ADMIN_NAV_ITEM: dict[str, str] = {"key": "admin", "label": "🛡️ 회원 관리 (관리자)"}
+CSV_UPLOAD_NAV_ITEM: dict[str, str] = {"key": "csv_upload", "label": "📂 CSV 파일 업로드"}
 
 TONE_STYLES: dict[str, tuple[str, str]] = {
     "good": ("#22C55E", "rgba(34, 197, 94, 0.14)"),
@@ -147,19 +148,35 @@ div[data-testid="stButton"] > button[data-testid="stBaseButton-secondary"]:hover
     color: #FFFFFF !important;
 }
 
-/* 메뉴 버튼 사이에 배치되는 컴팩트 CSV 업로드 Expander 조화 스타일 */
-div[data-testid="stExpander"] {
+/* CSV 파일 업로더(st.file_uploader) 드롭존 및 내부 버튼을 메뉴 버튼 UI와 통일 */
+section[data-testid="stFileUploaderDropzone"] {
+    background: #0F172A !important;
+    border: 1px dashed #334155 !important;
     border-radius: 12px !important;
+    padding: 0.75rem 0.9rem !important;
+    color: #E2E8F0 !important;
 }
-div[data-testid="stExpander"] details {
-    border-radius: 12px !important;
+section[data-testid="stFileUploaderDropzone"]:hover {
+    border-color: #38BDF8 !important;
+}
+section[data-testid="stFileUploaderDropzone"] small,
+section[data-testid="stFileUploaderDropzone"] span {
+    color: #94A3B8 !important;
+}
+section[data-testid="stFileUploaderDropzone"] button {
+    background: #1E293B !important;
+    color: #E2E8F0 !important;
     border: 1px solid #334155 !important;
-}
-div[data-testid="stExpander"] summary {
-    padding-top: 0.48rem !important;
-    padding-bottom: 0.48rem !important;
+    border-radius: 10px !important;
     font-weight: 600 !important;
-    font-size: 0.88rem !important;
+    font-size: 0.84rem !important;
+    padding: 0.42rem 0.85rem !important;
+    transition: all 0.16s ease !important;
+}
+section[data-testid="stFileUploaderDropzone"] button:hover {
+    background: #273449 !important;
+    border-color: #38BDF8 !important;
+    color: #FFFFFF !important;
 }
 
 /* 2x2 바둑판 벤토 KPI 카드 그리드 (모바일·PC 공통 2열 유지) */
@@ -248,22 +265,24 @@ def _render_single_nav_button(item: dict[str, str], current_view: str) -> None:
         type="primary" if is_active else "secondary",
         width="stretch",
     ):
+        st.session_state["csv_panel_open"] = False
         if not is_active:
             st.session_state["active_app_view"] = key
-            st.rerun()
+        st.rerun()
 
 
 def render_segmented_nav(
     is_admin: bool = False,
     between_sim_and_zones_renderer: Callable[[], None] | None = None,
 ) -> str:
-    """메뉴 버튼들과 'W/kg 시뮬레이터'~'훈련 처방 & 존' 사이 슬롯을 렌더링하고 현재 활성 뷰 키를 반환한다."""
+    """메뉴 버튼들과 동일한 디자인의 CSV 업로드 토글 버튼 및 슬롯을 렌더링하고 활성 뷰 키를 반환한다."""
     valid_keys = {item["key"] for item in NAV_ITEMS}
     if is_admin:
         valid_keys.add(ADMIN_NAV_ITEM["key"])
     if "active_app_view" not in st.session_state or str(st.session_state["active_app_view"]) not in valid_keys:
         st.session_state["active_app_view"] = "home"
     current_view = str(st.session_state["active_app_view"])
+    csv_panel_open = bool(st.session_state.get("csv_panel_open", False))
 
     item_by_key = {item["key"]: item for item in NAV_ITEMS}
 
@@ -273,14 +292,27 @@ def render_segmented_nav(
         with top_cols[idx]:
             _render_single_nav_button(item_by_key[nav_key], current_view)
 
-    # 중간 메뉴: '🎯 W/kg 시뮬레이터' 버튼
-    _render_single_nav_button(item_by_key["sim"], current_view)
+    # 2행: '🎯 W/kg 시뮬레이터' + 다른 메뉴 버튼과 100% 동일한 UI의 '📂 CSV 파일 업로드' 토글 버튼
+    # (모바일에서는 세로 스택되어 '🎯 W/kg 시뮬레이터' 바로 아래에 '📂 CSV 파일 업로드' 버튼이 위치함)
+    mid_cols = st.columns(2, gap="small")
+    with mid_cols[0]:
+        _render_single_nav_button(item_by_key["sim"], current_view)
+    with mid_cols[1]:
+        if callable(between_sim_and_zones_renderer):
+            if st.button(
+                CSV_UPLOAD_NAV_ITEM["label"],
+                key=f"nav_btn_{CSV_UPLOAD_NAV_ITEM['key']}",
+                type="primary" if csv_panel_open else "secondary",
+                width="stretch",
+            ):
+                st.session_state["csv_panel_open"] = not csv_panel_open
+                st.rerun()
 
-    # '🎯 W/kg 시뮬레이터' 바로 아래, '🔥 훈련 처방 & 존' 바로 위 슬롯 (CSV 파일 업로드 Expander)
-    if callable(between_sim_and_zones_renderer):
+    # 토글이 열려 있을 때만 '📂 CSV 파일 업로드' 바로 아래, '🔥 훈련 처방 & 존' 바로 위에 패널 표시
+    if csv_panel_open and callable(between_sim_and_zones_renderer):
         between_sim_and_zones_renderer()
 
-    # 하단 메뉴: '🔥 훈련 처방 & 존' / '🚴 라이딩 로그'
+    # 3행: '🔥 훈련 처방 & 존' / '🚴 라이딩 로그'
     bottom_cols = st.columns(2, gap="small")
     for idx, nav_key in enumerate(("zones", "logs")):
         with bottom_cols[idx]:

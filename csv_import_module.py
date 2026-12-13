@@ -1747,14 +1747,19 @@ def render_csv_upload_panel(
     format_error_fn: Callable[[Exception], str] | None = None,
     expanded: bool = False,
 ) -> None:
-    """메뉴 버튼 사이에 자연스럽게 어우러지는 접이식 CSV 업로드·미리보기·확정 저장 UI를 렌더링한다."""
+    """'📂 CSV 파일 업로드' 메뉴 버튼 클릭 시 열리는 업로드·미리보기·확정 저장 카드를 렌더링한다."""
+    _ = expanded  # 하위 호환 인자 유지
     user_id = str(user.get("user_id", "")).strip()
     uploader_nonce = int(st.session_state.get("csv_uploader_nonce", 0))
 
-    with st.expander(
-        CSV_EXPANDER_LABEL,
-        expanded=bool(expanded),
-    ):
+    with st.container(border=True):
+        h_col1, h_col2 = st.columns([3.4, 1.0])
+        with h_col1:
+            st.markdown("##### 📂 라이딩 CSV 파일 업로드 (Garmin · Zwift · MyWhoosh)")
+        with h_col2:
+            if st.button("닫기 ✕", key="csv_panel_close_btn", width="stretch"):
+                st.session_state["csv_panel_open"] = False
+                st.rerun()
         st.caption(
             "**MyWhoosh**, **Zwift**, **Garmin** 활동 요약 CSV 또는 FIT→CSV 변환 파일을 업로드하면 "
             "현재 로그인한 본인 계정의 라이딩 기록으로 정규화·통합합니다. "
@@ -1840,6 +1845,7 @@ def render_csv_upload_panel(
                         clear_cache_fn=clear_cache_fn,
                     )
                     st.session_state["csv_uploader_nonce"] = uploader_nonce + 1
+                    st.session_state["csv_panel_open"] = False
                     st.session_state["flash_success"] = (
                         f"CSV 라이딩 기록 반영 완료: 신규 {save_res['added']}건 저장 "
                         f"(중복 스킵 {merged['duplicate_count'] + save_res['skipped_duplicate']}건)"
