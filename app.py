@@ -83,6 +83,7 @@ WORKSHEET_SCHEMAS: dict[str, list[str]] = {
         "created_at",
         "target_weight_kg",  # 기존 8열 시트와 하위 호환되는 확장 컬럼
         "status",  # 계정 상태 확장 컬럼 (미존재 시 기본값 active)
+        "bike_weight_kg",  # 자전거 무게 확장 컬럼 (미존재 시 기본값 7.4)
     ],
     "tokens": [
         "user_id",
@@ -466,11 +467,14 @@ def _safe_int(value: Any, default: int = 0) -> int:
 def _row_to_user_session(row: pd.Series) -> dict[str, Any]:
     """users 시트 행을 세션 저장용 사용자 딕셔너리(비밀번호 해시 제외)로 변환한다.
 
-    기존 행에 target_weight_kg 값이 비어 있으면 현재 체중(weight_kg)을 기본값으로 사용한다.
+    기존 행에 target_weight_kg 또는 bike_weight_kg 값이 비어 있으면 안전한 기본값을 사용한다.
     """
     weight_kg = _safe_float(row.get("weight_kg"), 70.0)
     raw_target_weight = _safe_float(row.get("target_weight_kg"), 0.0)
     target_weight_kg = raw_target_weight if raw_target_weight > 0.0 else weight_kg
+
+    raw_bike_weight = _safe_float(row.get("bike_weight_kg"), 0.0)
+    bike_weight_kg = round(raw_bike_weight, 1) if raw_bike_weight > 0.0 else 7.4
 
     raw_status = str(row.get("status", "")).strip().lower()
     account_status = raw_status if raw_status and raw_status not in {"nan", "none"} else "active"
@@ -482,6 +486,7 @@ def _row_to_user_session(row: pd.Series) -> dict[str, Any]:
         "ftp_w": _safe_float(row["ftp_w"], 200.0),
         "weight_kg": weight_kg,
         "target_weight_kg": target_weight_kg,
+        "bike_weight_kg": bike_weight_kg,
         "role": str(row["role"]).strip() or "member",
         "status": account_status,
         "created_at": str(row["created_at"]).strip(),
@@ -546,9 +551,11 @@ def register_user(
         "created_at": created_at,
         "target_weight_kg": round(actual_target_weight, 1),
         "status": "active",
+        "bike_weight_kg": 7.4,
     }
     new_row = [row_map.get(col, "") for col in sheet_headers]
     users_ws.append_row(new_row, value_input_option="USER_ENTERED")
+    st.cache_data.clear()
     clear_admin_members_cache()
 
     user_session = {
@@ -558,6 +565,7 @@ def register_user(
         "ftp_w": round(float(ftp_w), 1),
         "weight_kg": round(float(weight_kg), 1),
         "target_weight_kg": round(actual_target_weight, 1),
+        "bike_weight_kg": 7.4,
         "role": role,
         "status": "active",
         "created_at": created_at,
@@ -586,6 +594,25 @@ def authenticate_user(users_ws: Any, username: str, password: str) -> tuple[bool
     return True, "로그인되었습니다.", _row_to_user_session(user_row)
 
 
+def _safe_update_worksheet_range(worksheet: Any, values: list[list[Any]], range_name: str, required_cols: int) -> None:
+    """그리드 열 개수 제한(exceeds grid limits) 발생 시 자동으로 열을 확장한 뒤 재시도한다."""
+    if hasattr(worksheet, "col_count") and hasattr(worksheet, "add_cols"):
+        try:
+            col_count = getattr(worksheet, "col_count", required_cols)
+            if isinstance(col_count, int) and col_count < required_cols:
+                worksheet.add_cols(required_cols - col_count)
+        except Exception:
+            pass
+    try:
+        worksheet.update(values=values, range_name=range_name)
+    except APIError as err:
+        if "exceeds grid limits" in str(err).lower() and hasattr(worksheet, "add_cols"):
+            worksheet.add_cols(max(4, required_cols))
+            worksheet.update(values=values, range_name=range_name)
+        else:
+            raise
+
+
 def update_user_profile(
     users_ws: Any,
     user_id: str,
@@ -593,60 +620,132 @@ def update_user_profile(
     ftp_w: float,
     weight_kg: float,
     target_weight_kg: float | None = None,
+    bike_weight_kg: float | None = None,
+    username: str | None = None,
 ) -> tuple[bool, str, dict[str, Any] | None]:
-    """로그인 본인(user_id)의 닉네임, FTP, 체중, 목표 체중만 안전하게 수정한다."""
-    clean_nickname = nickname.strip()
-    actual_target_weight = float(target_weight_kg) if target_weight_kg and float(target_weight_kg) > 0 else float(weight_kg)
+    """로그인 본인(user_id)의 닉네임·FTP·체중·목표 체중·자전거 무게를 Google Sheets에 영구 저장하고 검증한다."""
+    clean_nickname = str(nickname or "").strip()
+    actual_target_weight = (
+        float(target_weight_kg) if target_weight_kg and float(target_weight_kg) > 0 else float(weight_kg)
+    )
+    actual_bike_weight = (
+        float(bike_weight_kg) if bike_weight_kg and float(bike_weight_kg) > 0 else 7.4
+    )
 
     if not clean_nickname:
         return False, "닉네임을 입력해 주세요.", None
-    if ftp_w <= 0 or weight_kg <= 0 or actual_target_weight <= 0:
-        return False, "FTP(W), 체중(kg), 목표 체중(kg)은 모두 0보다 큰 값이어야 합니다.", None
+    if ftp_w <= 0 or weight_kg <= 0 or actual_target_weight <= 0 or actual_bike_weight <= 0:
+        return False, "FTP(W), 체중(kg), 목표 체중(kg), 자전거 무게(kg)는 모두 0보다 큰 값이어야 합니다.", None
 
-    row_idx = _find_row_index_by_value(users_ws, "user_id", user_id)
-    if row_idx is None:
-        return False, "회원 정보를 찾을 수 없습니다.", None
+    clean_uid = str(user_id or "").strip()
+    clean_uname = str(username or "").strip().lower()
 
-    sheet_headers = [str(h).strip() for h in users_ws.row_values(1)]
-    if "target_weight_kg" not in sheet_headers:
-        sheet_headers.append("target_weight_kg")
-        if hasattr(users_ws, "col_count") and hasattr(users_ws, "add_cols"):
-            col_count = getattr(users_ws, "col_count", len(sheet_headers))
-            if isinstance(col_count, int) and col_count < len(sheet_headers):
-                users_ws.add_cols(len(sheet_headers) - col_count)
-        header_end_col = _col_index_to_letter(len(sheet_headers))
-        users_ws.update(values=[sheet_headers], range_name=f"A1:{header_end_col}1")
+    try:
+        all_values = users_ws.get_all_values()
+        if not all_values or len(all_values) <= 1:
+            return False, "회원 DB(users 시트)에서 사용자 행을 찾을 수 없습니다.", None
 
-    current_row = users_ws.row_values(row_idx)
-    if len(current_row) < len(sheet_headers):
-        current_row = current_row + [""] * (len(sheet_headers) - len(current_row))
+        sheet_headers = [str(h).strip() for h in all_values[0]]
+        # 빈 헤더 셀 보정 및 필수 프로필 확장 컬럼 자동 추가
+        required_profile_cols = ["nickname", "ftp_w", "weight_kg", "target_weight_kg", "bike_weight_kg"]
+        header_changed = False
+        for req_col in required_profile_cols:
+            if req_col not in sheet_headers:
+                sheet_headers.append(req_col)
+                header_changed = True
 
-    row_dict = {col: current_row[idx] for idx, col in enumerate(sheet_headers)}
-    row_dict["user_id"] = str(user_id).strip()
-    row_dict["nickname"] = clean_nickname
-    row_dict["ftp_w"] = round(float(ftp_w), 1)
-    row_dict["weight_kg"] = round(float(weight_kg), 1)
-    row_dict["target_weight_kg"] = round(actual_target_weight, 1)
-    if not str(row_dict.get("role", "")).strip():
-        row_dict["role"] = "member"
+        if header_changed:
+            header_end_col = _col_index_to_letter(len(sheet_headers))
+            _safe_update_worksheet_range(
+                users_ws,
+                values=[sheet_headers],
+                range_name=f"A1:{header_end_col}1",
+                required_cols=len(sheet_headers),
+            )
 
-    updated_row = [row_dict.get(col, "") for col in sheet_headers]
-    end_col = _col_index_to_letter(len(sheet_headers))
-    users_ws.update(values=[updated_row], range_name=f"A{row_idx}:{end_col}{row_idx}")
-    clear_admin_members_cache()
+        uid_col_pos = sheet_headers.index("user_id") if "user_id" in sheet_headers else -1
+        uname_col_pos = sheet_headers.index("username") if "username" in sheet_headers else -1
 
-    updated_user = {
-        "user_id": str(user_id).strip(),
-        "username": str(row_dict.get("username", "")).strip(),
-        "nickname": clean_nickname,
-        "ftp_w": round(float(ftp_w), 1),
-        "weight_kg": round(float(weight_kg), 1),
-        "target_weight_kg": round(actual_target_weight, 1),
-        "role": str(row_dict.get("role", "member")).strip() or "member",
-        "status": str(row_dict.get("status", "active")).strip() or "active",
-        "created_at": str(row_dict.get("created_at", "")).strip(),
-    }
-    return True, "프로필이 업데이트되었습니다.", updated_user
+        matched_row_indices: list[int] = []
+        if clean_uid and uid_col_pos >= 0:
+            for r_idx, raw_row in enumerate(all_values[1:], start=2):
+                cell_uid = str(raw_row[uid_col_pos]).strip() if uid_col_pos < len(raw_row) else ""
+                if cell_uid == clean_uid:
+                    matched_row_indices.append(r_idx)
+
+        # 레거시 시트에서 user_id 매칭이 안 된 경우 username으로 폴백 탐색
+        if not matched_row_indices and clean_uname and uname_col_pos >= 0:
+            for r_idx, raw_row in enumerate(all_values[1:], start=2):
+                cell_uname = str(raw_row[uname_col_pos]).strip().lower() if uname_col_pos < len(raw_row) else ""
+                if cell_uname == clean_uname:
+                    matched_row_indices.append(r_idx)
+
+        if not matched_row_indices:
+            return False, "회원 정보를 시트에서 찾을 수 없습니다. 다시 로그인한 뒤 시도해 주세요.", None
+
+        rounded_ftp = round(float(ftp_w), 1)
+        rounded_weight = round(float(weight_kg), 1)
+        rounded_target_weight = round(float(actual_target_weight), 1)
+        rounded_bike_weight = round(float(actual_bike_weight), 1)
+        end_col = _col_index_to_letter(len(sheet_headers))
+
+        # 일치하는 본인 행(중복 행이 있을 경우 모두)을 실제 Google Sheets에 덮어쓰기
+        for r_idx in matched_row_indices:
+            existing_row = list(all_values[r_idx - 1])
+            if len(existing_row) < len(sheet_headers):
+                existing_row = existing_row + [""] * (len(sheet_headers) - len(existing_row))
+            row_dict = {col: existing_row[i] for i, col in enumerate(sheet_headers) if col}
+            if clean_uid:
+                row_dict["user_id"] = clean_uid
+            row_dict["nickname"] = clean_nickname
+            row_dict["ftp_w"] = rounded_ftp
+            row_dict["weight_kg"] = rounded_weight
+            row_dict["target_weight_kg"] = rounded_target_weight
+            row_dict["bike_weight_kg"] = rounded_bike_weight
+            if not str(row_dict.get("role", "")).strip():
+                row_dict["role"] = "member"
+            if "status" in sheet_headers and not str(row_dict.get("status", "")).strip():
+                row_dict["status"] = "active"
+
+            updated_row = [row_dict.get(col, "") for col in sheet_headers]
+            _safe_update_worksheet_range(
+                users_ws,
+                values=[updated_row],
+                range_name=f"A{r_idx}:{end_col}{r_idx}",
+                required_cols=len(sheet_headers),
+            )
+
+        # 모든 @st.cache_data 캐시 즉시 초기화
+        st.cache_data.clear()
+        clear_sheets_cache()
+
+        # Read-after-Write 검증: 실제 Google Sheets 원본을 캐시 없이 다시 읽어 DB 저장 성공 확인
+        fresh_users_df = read_worksheet_df(users_ws, WORKSHEET_SCHEMAS["users"], use_cache=False)
+        verified_user = _sync_session_user_from_df(fresh_users_df, clean_uid)
+        if verified_user is None and clean_uname and not fresh_users_df.empty:
+            uname_match = fresh_users_df[
+                fresh_users_df["username"].astype(str).str.strip().str.lower() == clean_uname
+            ]
+            if not uname_match.empty:
+                verified_user = _row_to_user_session(uname_match.iloc[0])
+
+        if verified_user is None:
+            return False, "프로필 저장 후 DB 재조회 검증에 실패했습니다. 시트 권한을 확인해 주세요.", None
+
+        if (
+            abs(float(verified_user["ftp_w"]) - rounded_ftp) > 0.11
+            or abs(float(verified_user["weight_kg"]) - rounded_weight) > 0.11
+            or abs(float(verified_user["target_weight_kg"]) - rounded_target_weight) > 0.11
+            or abs(float(verified_user["bike_weight_kg"]) - rounded_bike_weight) > 0.11
+            or str(verified_user["nickname"]).strip() != clean_nickname
+        ):
+            return False, "Google Sheets에 변경된 프로필 값이 정상 반영되지 않았습니다.", None
+
+        return True, "프로필이 업데이트되었습니다.", verified_user
+    except Exception as exc:
+        logger.exception("Failed to update user profile in Google Sheets | user_id=%s", clean_uid)
+        friendly_err = _format_friendly_operational_error(exc)
+        return False, f"프로필 DB 저장 중 오류가 발생했습니다: {friendly_err}", None
 
 
 # ---------------------------------------------------------------------------
@@ -2388,17 +2487,32 @@ def _render_profile_editor_form(
                 step=0.1,
             )
         if st.form_submit_button("프로필 저장", width="stretch", type="primary"):
-            st.session_state["bike_weight_kg"] = round(float(edit_bike_weight), 1)
-            ok, msg, updated_user = update_user_profile(
-                users_ws=users_ws,
-                user_id=user["user_id"],
-                nickname=edit_nickname,
-                ftp_w=edit_ftp,
-                weight_kg=edit_weight,
-                target_weight_kg=edit_target_weight,
-            )
+            try:
+                ok, msg, updated_user = update_user_profile(
+                    users_ws=users_ws,
+                    user_id=str(u_dict.get("user_id", "")),
+                    nickname=edit_nickname,
+                    ftp_w=float(edit_ftp),
+                    weight_kg=float(edit_weight),
+                    target_weight_kg=float(edit_target_weight),
+                    bike_weight_kg=float(edit_bike_weight),
+                    username=str(u_dict.get("username", "")),
+                )
+            except Exception as exc:
+                ok = False
+                msg = f"프로필 DB 저장 중 오류가 발생했습니다: {_format_friendly_operational_error(exc)}"
+                updated_user = None
+
             if ok and updated_user:
+                st.cache_data.clear()
+                clear_sheets_cache()
                 st.session_state["user"] = updated_user
+                st.session_state["bike_weight_kg"] = float(updated_user.get("bike_weight_kg", 7.4))
+                # 시뮬레이터·훈련처방·파워진단 파생 세션 캐시도 새 프로필 기준으로 즉시 동기화
+                st.session_state["sim_target_weight"] = round(float(updated_user["target_weight_kg"]), 1)
+                st.session_state["sim_target_ftp"] = int(round(float(updated_user["ftp_w"])))
+                st.session_state["zones_goal_weight"] = round(float(updated_user["target_weight_kg"]), 1)
+                st.session_state.pop("cached_weak_domains", None)
                 st.session_state["flash_success"] = msg
                 st.rerun()
             else:
@@ -3260,7 +3374,10 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
     current_target_weight = float(user.get("target_weight_kg") or current_weight)
     if current_target_weight <= 0.0:
         current_target_weight = current_weight
-    bike_weight_kg = float(st.session_state.get("bike_weight_kg", 7.4) or 7.4)
+    bike_weight_kg = float(user.get("bike_weight_kg") or 7.4)
+    if bike_weight_kg <= 0.0:
+        bike_weight_kg = 7.4
+    st.session_state["bike_weight_kg"] = bike_weight_kg
 
     client_id = str(st.secrets["strava"]["client_id"]).strip()
     client_secret = str(st.secrets["strava"]["client_secret"]).strip()
@@ -3406,8 +3523,17 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
 
         st.divider()
         if st.button("로그아웃", width="stretch", key="sidebar_logout_btn"):
-            st.session_state.pop("user", None)
-            st.session_state.pop("active_app_view", None)
+            for pop_key in (
+                "user",
+                "active_app_view",
+                "bike_weight_kg",
+                "csv_panel_open",
+                "sim_target_weight",
+                "sim_target_ftp",
+                "zones_goal_weight",
+                "cached_weak_domains",
+            ):
+                st.session_state.pop(pop_key, None)
             st.rerun()
 
     # -----------------------------------------------------------------------
