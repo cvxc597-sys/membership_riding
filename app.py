@@ -35,22 +35,36 @@ import analytics_engine as ae
 import app_navigation_ui as _nav_mod
 import csv_import_module as _csv_mod
 import simulator_module as _sim_mod
+import ui_components as uic
 
-# Streamlit Cloud 핫리로드 시 sys.modules에 구버전 하위 모듈이 캐시되어 발생하는 오류 자동 방지
-if not hasattr(ae, "estimate_if_and_tss_arrays") or not hasattr(ae, "estimate_single_activity_tss"):
+UI_THEME_VERSION = "glassmorphism_v3"
+
+# Streamlit Cloud 핫리로드 시 sys.modules에 구버전 하위 모듈(이전 CSS/3x2 세로 버튼 등)이 캐시되어 남는 현상 강제 갱신
+if (
+    getattr(ae, "UI_THEME_VERSION", "") != UI_THEME_VERSION
+    or not hasattr(ae, "estimate_if_and_tss_arrays")
+    or not hasattr(ae, "estimate_single_activity_tss")
+    or not hasattr(ae, "compute_elev_per_km")
+):
     ae = importlib.reload(ae)
 if (
-    not hasattr(_nav_mod, "CSV_UPLOAD_NAV_ITEM")
+    getattr(uic, "UI_THEME_VERSION", "") != UI_THEME_VERSION
+    or not hasattr(uic, "compute_readiness_coaching_state")
+    or not hasattr(uic, "inject_global_glass_css")
+):
+    uic = importlib.reload(uic)
+if (
+    getattr(_nav_mod, "UI_THEME_VERSION", "") != UI_THEME_VERSION
+    or not hasattr(_nav_mod, "render_icon_rail_nav")
     or "between_sim_and_zones_renderer" not in inspect.signature(_nav_mod.render_app_shell).parameters
 ):
     _nav_mod = importlib.reload(_nav_mod)
-if not hasattr(_csv_mod, "CSV_EXPANDER_LABEL"):
+if getattr(_csv_mod, "UI_THEME_VERSION", "") != UI_THEME_VERSION or not hasattr(_csv_mod, "CSV_EXPANDER_LABEL"):
     _csv_mod = importlib.reload(_csv_mod)
-if not hasattr(_sim_mod, "render_wkg_simulator"):
+if getattr(_sim_mod, "UI_THEME_VERSION", "") != UI_THEME_VERSION or not hasattr(_sim_mod, "render_wkg_simulator"):
     _sim_mod = importlib.reload(_sim_mod)
 
 render_app_shell = _nav_mod.render_app_shell
-render_bento_kpi_2x2 = _nav_mod.render_bento_kpi_2x2
 render_csv_upload_panel = _csv_mod.render_csv_upload_panel
 render_wkg_simulator = _sim_mod.render_wkg_simulator
 
@@ -807,8 +821,8 @@ def load_admin_members_with_strava_cached(
     """users 탭과 tokens 탭을 조회해 user_id 기준으로 Strava 연동 여부를 매칭한 DataFrame을 캐싱 반환한다.
 
     - 비밀번호 해시(password_hash) 및 토큰 원문은 절대 반환하지 않는다.
-    - tokens 탭에 user_id가 존재하고 refresh_token 또는 access_token이 비어 있지 않으면 '✅ 연동됨',
-      없으면 '❌ 미연동'으로 매칭한다.
+    - tokens 탭에 user_id가 존재하고 refresh_token 또는 access_token이 비어 있지 않으면 '연동됨',
+      없으면 '미연동'으로 매칭한다.
     """
     users_df = read_worksheet_df(_users_ws, WORKSHEET_SCHEMAS["users"], use_cache=False)
     tokens_df = read_worksheet_df(_tokens_ws, WORKSHEET_SCHEMAS["tokens"], use_cache=False)
@@ -847,11 +861,11 @@ def load_admin_members_with_strava_cached(
                 "username": uname,
                 "nickname": sess["nickname"],
                 "strava_linked": is_linked,
-                "strava_status": "✅ 연동됨" if is_linked else "❌ 미연동",
+                "strava_status": "연동됨" if is_linked else "미연동",
                 "ftp_w": int(round(float(sess["ftp_w"]))),
                 "weight_kg": round(float(sess["weight_kg"]), 1),
                 "role_effective": "admin" if effective_admin else "member",
-                "role_label": "👑 관리자" if effective_admin else "일반 회원",
+                "role_label": "관리자" if effective_admin else "일반 회원",
                 "status_code": status_code,
                 "status_label": _format_account_status_label(status_code),
                 "created_at_kst": _format_kst_datetime(sess["created_at"]),
@@ -1619,7 +1633,7 @@ def classify_ride_style(
     - 낙타등/혼합: 7.0 m/km 이상, 또는 5.0 m/km 이상이면서 중·고강도(IF >= 0.80 또는 평균심박 >= 155)
     - 평지/크루징: 그 외
     """
-    elev_per_km = elevation_gain_m / distance_km if distance_km > 0.0 else 0.0
+    elev_per_km = float(ae.compute_elev_per_km(elevation_gain_m, distance_km))
     high_effort = (intensity_factor >= 0.85) or (avg_heartrate >= 160.0)
     moderate_effort = (intensity_factor >= 0.80) or (avg_heartrate >= 155.0)
 
@@ -2058,24 +2072,24 @@ def analyze_user_activities(
     safe_ftp = float(ftp_w) if ftp_w and float(ftp_w) > 0 else 0.0
     safe_weight = float(weight_kg) if weight_kg and float(weight_kg) > 0 else 0.0
 
-    distance_km = df["distance_m"].to_numpy(dtype=float) / 1000.0
-    moving_time_s = df["moving_time_s"].to_numpy(dtype=float)
+    distance_km = np.nan_to_num(df["distance_m"].to_numpy(dtype=float), nan=0.0, posinf=0.0, neginf=0.0) / 1000.0
+    moving_time_s = np.nan_to_num(df["moving_time_s"].to_numpy(dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
     moving_time_h = moving_time_s / 3600.0
-    elevation_m = df["total_elevation_gain_m"].to_numpy(dtype=float)
-    elev_per_km = np.where(distance_km > 0.0, elevation_m / distance_km, 0.0)
+    elevation_m = np.nan_to_num(df["total_elevation_gain_m"].to_numpy(dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+    elev_per_km = np.asarray(ae.compute_elev_per_km(elevation_m, distance_km), dtype=float)
 
-    avg_watts = df["average_watts"].to_numpy(dtype=float)
-    weighted_watts = df["weighted_average_watts"].to_numpy(dtype=float)
+    avg_watts = np.nan_to_num(df["average_watts"].to_numpy(dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+    weighted_watts = np.nan_to_num(df["weighted_average_watts"].to_numpy(dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
     effective_watts = np.where(weighted_watts > 0.0, weighted_watts, avg_watts)
-    avg_hr = df["average_heartrate"].to_numpy(dtype=float)
-    max_hr = df["max_heartrate"].to_numpy(dtype=float)
+    avg_hr = np.nan_to_num(df["average_heartrate"].to_numpy(dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+    max_hr = np.nan_to_num(df["max_heartrate"].to_numpy(dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
 
-    avg_speed_kmh = np.where(moving_time_h > 0.0, distance_km / moving_time_h, 0.0)
+    avg_speed_kmh = np.zeros_like(distance_km, dtype=float)
+    np.divide(distance_km, moving_time_h, out=avg_speed_kmh, where=(moving_time_h > 0.0))
 
+    w_per_kg = np.full_like(effective_watts, np.nan, dtype=float)
     if safe_weight > 0.0:
-        w_per_kg = np.where(effective_watts > 0.0, effective_watts / safe_weight, np.nan)
-    else:
-        w_per_kg = np.full(len(df), np.nan, dtype=float)
+        np.divide(effective_watts, safe_weight, out=w_per_kg, where=(effective_watts > 0.0))
 
     existing_tss_col = (
         pd.to_numeric(df["est_tss"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
@@ -2096,7 +2110,9 @@ def analyze_user_activities(
         )
     else:
         eff_ftp = safe_ftp if safe_ftp > 0.0 else 225.0
-        intensity_factor = np.where(effective_watts > 0.0, effective_watts / eff_ftp, 0.0)
+        intensity_factor = np.zeros_like(effective_watts, dtype=float)
+        if eff_ftp > 0.0:
+            np.divide(effective_watts, eff_ftp, out=intensity_factor, where=(effective_watts > 0.0))
         est_tss = np.where(
             (effective_watts > 0.0) & (moving_time_s > 0.0),
             moving_time_h * (intensity_factor**2) * 100.0,
@@ -2343,17 +2359,40 @@ def _handle_strava_oauth_callback(worksheets: dict[str, Any]) -> None:
         st.rerun()
 
 
+def _style_altair_glass_chart(chart: Any, height: int = 260) -> Any:
+    """Altair 차트에 글래스모피즘 다크 투명 배경 및 슬레이트 축 테마를 적용한다."""
+    return (
+        chart.properties(height=height, background="transparent")
+        .configure_view(strokeOpacity=0)
+        .configure_axis(
+            gridColor="rgba(255, 255, 255, 0.08)",
+            domainColor="rgba(255, 255, 255, 0.14)",
+            tickColor="rgba(255, 255, 255, 0.14)",
+            labelColor="#94A3B8",
+            titleColor="#CBD5E1",
+            labelFont="Pretendard Variable, Pretendard, sans-serif",
+            titleFont="Pretendard Variable, Pretendard, sans-serif",
+        )
+        .configure_legend(
+            labelColor="#CBD5E1",
+            titleColor="#94A3B8",
+            labelFont="Pretendard Variable, Pretendard, sans-serif",
+            titleFont="Pretendard Variable, Pretendard, sans-serif",
+        )
+    )
+
+
 def _render_privacy_and_strava_footer() -> None:
     """Strava 공식 출처 표기(Powered by Strava)와 한·영 개인정보 처리방침 안내를 렌더링한다."""
-    st.divider()
-    with st.expander("🔒 개인정보 처리방침 및 Strava API 규정 준수 안내 (Privacy Policy)"):
+    st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
+    with st.expander("개인정보 처리방침 및 Strava API 규정 준수 안내 (Privacy Policy)"):
         st.markdown(
             """
 **개인정보 처리 및 데이터 보호 안내 (Korean)**
 - **수집 범위**: 사용자가 직접 OAuth 권한을 승인한 본인의 Strava 라이딩 활동(`read`, `activity:read_all`)만 동기화합니다.
 - **데이터 격리**: 모든 토큰과 활동 기록은 로그인한 `user_id` 기준으로 철저히 격리되며 다른 회원에게 노출·공유되지 않습니다.
 - **외부 AI/LLM 미전송**: Strava 라이딩·생체 데이터는 외부 AI/LLM API로 전송하거나 모델 학습에 사용하지 않으며, 로컬 Python(`pandas`/`numpy`) 연산으로만 분석합니다.
-- **연동 해제 및 데이터 삭제**: 사용자는 로그인 후 좌측 사이드바의 **Strava 연동 해제 및 내 데이터 삭제** 기능을 통해 언제든 연동 권한을 해제하고 저장된 토큰 및 활동 기록을 즉시 영구 삭제할 수 있습니다.
+- **연동 해제 및 데이터 삭제**: 사용자는 로그인 후 **데이터 업로드·연동** 메뉴의 **Strava 연동 해제 및 내 데이터 삭제** 기능을 통해 언제든 연동 권한을 해제하고 저장된 토큰 및 활동 기록을 즉시 영구 삭제할 수 있습니다.
 
 ---
 
@@ -2361,21 +2400,26 @@ def _render_privacy_and_strava_footer() -> None:
 - **Scope**: This non-commercial web app accesses only your own Strava cycling activities (`read`, `activity:read_all`) after explicit OAuth 2.0 consent.
 - **Strict User Isolation**: All Strava activity metrics and OAuth tokens are strictly isolated per authenticated `user_id` and are never shared with or displayed to other users.
 - **No AI/ML Usage**: Strava activity and biometric data are never sent to external AI/LLM APIs or used for AI/ML model training. All analytics are computed strictly using deterministic Python (`pandas`, `numpy`).
-- **Deauthorization & Data Deletion**: You may revoke Strava access and permanently delete all stored tokens and cached activity records at any time from the sidebar (**Disconnect Strava & Delete My Data**) or via your Strava account settings.
+- **Deauthorization & Data Deletion**: You may revoke Strava access and permanently delete all stored tokens and cached activity records at any time from the **Data Sync** menu (**Disconnect Strava & Delete My Data**) or via your Strava account settings.
             """
         )
     st.markdown(
-        "<div style='text-align:center; color:#FC4C02; font-weight:700; font-size:0.9rem; margin-top:4px;'>"
-        "Powered by Strava"
+        "<div style='text-align:center; color:#64748B; font-weight:600; font-size:0.80rem; margin-top:8px;'>"
+        "Powered by <span style='color:#FC4C02; font-weight:700;'>Strava</span>"
         "</div>",
         unsafe_allow_html=True,
     )
 
 
 def _render_auth_page(users_ws: Any) -> None:
-    """로그인 및 즉시 회원가입 화면을 렌더링한다."""
-    st.title("🚴 지인용 Strava 라이딩 분석")
-    st.caption("회원별 데이터가 완전 격리되며, 모든 라이딩 지표는 외부 AI 없이 로컬 Python으로만 계산됩니다.")
+    """로그인 및 즉시 회원가입 화면을 글래스모피즘 테마로 렌더링한다."""
+    uic.inject_global_glass_css(show_rail=False)
+    uic.render_subpage_glass_header(
+        title="멤버십 라이딩 퍼포먼스 보드",
+        subtitle="회원별 데이터 완전 격리 · 모든 라이딩 지표는 외부 AI 없이 로컬 Python으로 계산됩니다",
+        badge_text="Member Access",
+        icon_name="mountain",
+    )
 
     if st.session_state.get("flash_success"):
         st.success(st.session_state.pop("flash_success"))
@@ -2526,14 +2570,229 @@ def render_view_home(
     current_weight: float,
     current_target_weight: float,
     bike_weight_kg: float,
+    has_strava_token: bool = False,
 ) -> None:
-    """[home] 🏠 홈 요약: 접이식 프로필 수정 + 2x2 벤토 KPI + 과부하 경보 + 최근 라이딩 1줄 요약."""
+    """[home] 홈 대시보드: 상단 히어로 코칭 헤더 + 2x2 글래스모피즘 벤토 카드 그리드."""
     safe_profile = ae.extract_safe_user_profile(user)
     ftp_w = float(safe_profile["ftp_w"])
     weight_kg = float(safe_profile["weight_kg"])
     goal_weight_kg = float(current_target_weight or safe_profile["goal_weight_kg"])
 
-    with st.expander("⚙️ 내 신체/FTP 프로필 수정", expanded=False):
+    now_kst = datetime.now(uic.KST_TZ)
+    if "dashboard_refreshed_at" not in st.session_state:
+        st.session_state["dashboard_refreshed_at"] = now_kst.strftime("%Y-%m-%d %H:%M")
+    if "home_unit_mode" not in st.session_state:
+        st.session_state["home_unit_mode"] = "km"
+    if "home_workout_env" not in st.session_state:
+        st.session_state["home_workout_env"] = "indoor"
+
+    active_unit_mode = str(st.session_state.get("home_unit_mode", "km"))
+    active_env_mode = str(st.session_state.get("home_workout_env", "indoor"))
+
+    # -----------------------------------------------------------------------
+    # 1. 상단 메타 바 (날짜·데이터 기준 시각 / 새로고침 알약 버튼 / 뷰·단위 토글)
+    # -----------------------------------------------------------------------
+    meta_left, meta_refresh, meta_toggle = st.columns([2.35, 0.92, 1.38], vertical_alignment="center")
+    with meta_left:
+        meta_date_str = uic.format_korean_date_meta(
+            dt_kst=now_kst,
+            refreshed_str=str(st.session_state.get("dashboard_refreshed_at", "")),
+        )
+        st.markdown(f'<div class="hero-meta-date">{meta_date_str}</div>', unsafe_allow_html=True)
+    with meta_refresh:
+        if st.button("대시보드 새로고침", key="btn_hero_refresh", width="stretch"):
+            st.cache_data.clear()
+            clear_sheets_cache()
+            st.session_state["dashboard_refreshed_at"] = datetime.now(uic.KST_TZ).strftime("%Y-%m-%d %H:%M")
+            st.rerun()
+    with meta_toggle:
+        with st.container(key="hero_unit_toggle"):
+            u_c1, u_c2, u_c3 = st.columns(3, gap="small")
+            if u_c1.button("거리(km)", key="unit_btn_km", width="stretch"):
+                st.session_state["home_unit_mode"] = "km"
+                st.rerun()
+            if u_c2.button("부하(TSS)", key="unit_btn_tss", width="stretch"):
+                st.session_state["home_unit_mode"] = "tss"
+                st.rerun()
+            if u_c3.button("상세 PR", key="unit_btn_pr", width="stretch"):
+                st.session_state["home_unit_mode"] = "pr"
+                st.rerun()
+
+    # -----------------------------------------------------------------------
+    # 2. 기존 엔진 데이터 연산 (PMC / 주간 볼륨 / 파워 약점 / 업힐 시뮬레이션)
+    # -----------------------------------------------------------------------
+    u_dict = user if isinstance(user, dict) else {}
+    uid_str = str(u_dict.get("user_id", "")).strip()
+    pmc = ae.calculate_pmc_metrics(activities_df=user_raw_df, ftp_w=ftp_w)
+    all_analyzed = analyze_user_activities(
+        activities_df=user_raw_df,
+        user_id=uid_str,
+        ftp_w=ftp_w,
+        weight_kg=weight_kg,
+    )
+    weekly_vol = ae.analyze_weekly_volume_and_if(activities_df=user_raw_df, ftp_w=ftp_w)
+
+    all_acts = all_analyzed["activities"]
+    now_naive = now_kst.replace(tzinfo=None)
+    monday_start = pd.Timestamp(now_naive).normalize() - pd.Timedelta(days=now_naive.weekday())
+    if not all_acts.empty and "start_dt" in all_acts.columns:
+        this_week_df = all_acts[all_acts["start_dt"] >= monday_start]
+        weekly_km = float(this_week_df["distance_km"].sum()) if not this_week_df.empty else 0.0
+        weekly_tss = float(this_week_df["est_tss"].sum()) if not this_week_df.empty else 0.0
+    else:
+        weekly_km = 0.0
+        weekly_tss = 0.0
+
+    prev_4w_km = 0.0
+    prev_4w_tss = 0.0
+    if weekly_vol["has_data"] and not weekly_vol["weekly_df"].empty:
+        wdf_hist = weekly_vol["weekly_df"]
+        hist_slice = wdf_hist.iloc[:-1].tail(4) if len(wdf_hist) > 1 else wdf_hist.tail(4)
+        if not hist_slice.empty:
+            prev_4w_km = float(hist_slice["distance_km"].mean())
+            prev_4w_tss = float(hist_slice["weekly_tss"].mean())
+
+    weak_domains = st.session_state.get("cached_weak_domains")
+    if weak_domains is None:
+        weak_domains = ae.analyze_power_profile(
+            peaks_w=None, ftp_w=ftp_w, weight_kg=weight_kg, activities_df=user_raw_df
+        )["weak_domains"]
+        st.session_state["cached_weak_domains"] = weak_domains
+
+    coaching_state = uic.compute_readiness_coaching_state(
+        pmc=pmc,
+        ftp_w=ftp_w,
+        weight_kg=weight_kg,
+        weekly_km=weekly_km,
+        weekly_tss=weekly_tss,
+        prev_4w_km=prev_4w_km,
+        prev_4w_tss=prev_4w_tss,
+        weak_domains=weak_domains,
+        workout_env=active_env_mode,
+    )
+
+    display_unit = "tss" if active_unit_mode == "tss" else "km"
+
+    # -----------------------------------------------------------------------
+    # 3. 히어로 코칭 헤드라인 & 인라인 요약 줄
+    # -----------------------------------------------------------------------
+    uic.render_hero_coaching_banner(coaching_state=coaching_state, unit_mode=display_unit)
+
+    # -----------------------------------------------------------------------
+    # 4. 메인 2x2 글래스모피즘 벤토 그리드
+    # -----------------------------------------------------------------------
+    top_col1, top_col2 = st.columns(2, gap="medium")
+    with top_col1:
+        with st.container(key="bento_card_1"):
+            uic.render_readiness_bento_card(
+                coaching_state=coaching_state,
+                ftp_w=ftp_w,
+                unit_mode=display_unit,
+            )
+
+    with top_col2:
+        rx_source_caption = (
+            f"{now_kst.month}월 {now_kst.day}일 기록 기반 처방 · "
+            f"{'Strava 연동' if has_strava_token else 'CSV 로컬 기록'} · "
+            f"파워는 FTP {ftp_w:.0f}W 기준"
+        )
+        with st.container(key="bento_card_2"):
+            uic.render_workout_card_top(coaching_state)
+            with st.container(key="workout_env_toggle"):
+                env_c1, env_c2, _ = st.columns([1.0, 1.0, 2.7], gap="small")
+                if env_c1.button("실내", key="env_btn_indoor", width="stretch"):
+                    if active_env_mode != "indoor":
+                        st.session_state["home_workout_env"] = "indoor"
+                        st.rerun()
+                if env_c2.button("야외", key="env_btn_outdoor", width="stretch"):
+                    if active_env_mode != "outdoor":
+                        st.session_state["home_workout_env"] = "outdoor"
+                        st.rerun()
+            uic.render_workout_card_bottom(
+                coaching_state=coaching_state,
+                ftp_w=ftp_w,
+                weight_kg=weight_kg,
+                source_caption=rx_source_caption,
+            )
+
+    st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
+
+    cur_wpk = ftp_w / weight_kg if weight_kg > 0 else 0.0
+    base_goal_wpk = float(safe_profile["goal_w_per_kg"])
+    if cur_wpk >= base_goal_wpk:
+        stepped_target_wpk = round((int(cur_wpk * 2.0) + 1) / 2.0, 2)
+    else:
+        stepped_target_wpk = base_goal_wpk
+
+    plan_summary = ae.plan_target_training(
+        ftp_w=ftp_w,
+        weight_kg=weight_kg,
+        goal_weight_kg=goal_weight_kg,
+        goal_w_per_kg=stepped_target_wpk,
+        weak_domains=weak_domains,
+    )
+    namsan_pred = _sim_mod.predict_climb_comparison(
+        course_key="namsan",
+        current_ftp=ftp_w,
+        current_weight=weight_kg,
+        target_ftp=ftp_w,
+        target_weight=goal_weight_kg,
+        bike_weight=bike_weight_kg,
+    )
+    bukak_pred = _sim_mod.predict_climb_comparison(
+        course_key="bukak",
+        current_ftp=ftp_w,
+        current_weight=weight_kg,
+        target_ftp=ftp_w,
+        target_weight=goal_weight_kg,
+        bike_weight=bike_weight_kg,
+    )
+    rider_category = _sim_mod.get_coggan_category(cur_wpk)
+    latest_activity = all_acts.iloc[0] if not all_acts.empty else None
+
+    bot_col1, bot_col2 = st.columns(2, gap="medium")
+    with bot_col1:
+        with st.container(key="bento_card_3"):
+            uic.render_power_uphill_bento_card(
+                ftp_w=ftp_w,
+                weight_kg=weight_kg,
+                bike_weight_kg=bike_weight_kg,
+                category_label=rider_category,
+                namsan_res=namsan_pred,
+                bukak_res=bukak_pred,
+                target_wpk=stepped_target_wpk,
+                required_ftp_w=float(plan_summary["required_ftp_current_weight"]),
+            )
+
+    with bot_col2:
+        with st.container(key="bento_card_4"):
+            uic.render_recent_activity_bento_card(
+                latest_row=latest_activity,
+                has_strava_token=has_strava_token,
+            )
+
+    # -----------------------------------------------------------------------
+    # 5. 상세 PR 뷰 토글 활성 시 PR 하이라이트 및 빠른 프로필 편집 제공
+    # -----------------------------------------------------------------------
+    if active_unit_mode == "pr":
+        st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
+        hl = all_analyzed["highlights"]
+        pr_cols = st.columns(3)
+        with pr_cols[0]:
+            ld = hl.get("longest_distance") if isinstance(hl, dict) else None
+            ld_name = str(ld.get("name") or "")[:18] if isinstance(ld, dict) else None
+            st.metric("최장 거리 PR", f"{ld['distance_km']:.1f} km" if isinstance(ld, dict) else "-", delta=ld_name or None, delta_color="off")
+        with pr_cols[1]:
+            he = hl.get("highest_elevation") if isinstance(hl, dict) else None
+            he_name = str(he.get("name") or "")[:18] if isinstance(he, dict) else None
+            st.metric("최다 고도 PR", f"{he['elevation_gain_m']:,.0f} m" if isinstance(he, dict) else "-", delta=he_name or None, delta_color="off")
+        with pr_cols[2]:
+            hw = hl.get("highest_w_per_kg") if isinstance(hl, dict) else None
+            hw_name = str(hw.get("name") or "")[:18] if isinstance(hw, dict) else None
+            st.metric("최고 W/kg PR", f"{hw['w_per_kg']:.2f} W/kg" if isinstance(hw, dict) else "파워 없음", delta=hw_name or None, delta_color="off")
+
+    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+    with st.expander("내 신체 · FTP 프로필 빠른 수정", expanded=False):
         _render_profile_editor_form(
             users_ws=users_ws,
             user=user,
@@ -2543,123 +2802,24 @@ def render_view_home(
             form_key="home_profile_update_form",
         )
 
-    u_dict = user if isinstance(user, dict) else {}
-    uid_str = str(u_dict.get("user_id", "")).strip()
-    pmc = ae.calculate_pmc_metrics(activities_df=user_raw_df, ftp_w=ftp_w)
-    recent_30d_raw = filter_activities_by_period(user_raw_df, "최근 30일")
-    recent_30d = analyze_user_activities(
-        activities_df=recent_30d_raw,
-        user_id=uid_str,
-        ftp_w=ftp_w,
-        weight_kg=weight_kg,
-    )
-    all_analyzed = analyze_user_activities(
-        activities_df=user_raw_df,
-        user_id=uid_str,
-        ftp_w=ftp_w,
-        weight_kg=weight_kg,
-    )
 
-    cur_wpk = ftp_w / weight_kg if weight_kg > 0 else 0.0
-    goal_wpk = ftp_w / goal_weight_kg if goal_weight_kg > 0 else cur_wpk
-    form_val = pmc["current_form"]
-    form_tone = (
-        "danger"
-        if pmc["overreaching_alert"]
-        else ("good" if 5.0 <= form_val <= 20.0 else ("warn" if form_val < -10.0 else "info"))
-    )
-
-    bento_cards = [
-        {
-            "label": "현재 FTP 파워비 (W/kg)",
-            "value": f"{cur_wpk:.2f} W/kg",
-            "sub": f"목표 {goal_weight_kg:.1f}kg 시 {goal_wpk:.2f} W/kg ({goal_wpk - cur_wpk:+.2f})",
-            "tone": "info",
-            "accent": "#38BDF8",
-        },
-        {
-            "label": "체력 CTL / 피로 ATL",
-            "value": f"{pmc['current_ctl']:.1f} / {pmc['current_atl']:.1f}",
-            "sub": "42일 체력 · 7일 피로 (EMA)",
-            "tone": "neutral",
-            "accent": "#6366F1",
-        },
-        {
-            "label": "현재 컨디션 Form (TSB)",
-            "value": f"{form_val:+.1f}",
-            "sub": pmc["status_label"],
-            "tone": form_tone,
-            "accent": "#EF4444" if pmc["overreaching_alert"] else "#22C55E",
-        },
-        {
-            "label": "최근 30일 거리 · 획득고도",
-            "value": f"{recent_30d['summary']['total_distance_km']:,.1f} km",
-            "sub": f"{recent_30d['summary']['ride_count']}회 · +{recent_30d['summary']['total_elevation_m']:,.0f} m",
-            "tone": "good" if recent_30d["summary"]["ride_count"] > 0 else "neutral",
-            "accent": "#F59E0B",
-        },
-    ]
-    render_bento_kpi_2x2(bento_cards)
-
-    # 과부하 경보 또는 컨디션 진단 배너
-    safe_prescription = _escape_markdown_tilde(pmc["recovery_prescription"])
-    if pmc["overreaching_alert"]:
-        st.error(
-            f"🚨 **{pmc['status_label']}** (Form {form_val:+.1f}) — {safe_prescription}"
-        )
-    elif pmc["has_data"]:
-        msg = f"**컨디션 진단: {pmc['status_label']}** (Form {form_val:+.1f}) — {safe_prescription}"
-        if pmc["status_level"] == "success":
-            st.success(msg)
-        elif pmc["status_level"] == "warning":
-            st.warning(msg)
-        else:
-            st.info(msg)
-    else:
-        st.info(
-            "저장된 라이딩 기록이 아직 없습니다. 상단 메뉴의 **📂 CSV 파일 업로드** 버튼 또는 "
-            "**🚴 라이딩 로그**의 Strava 연동·동기화를 진행하거나, **🎯 W/kg 시뮬레이터**를 먼저 이용해 보세요."
-        )
-
-    # 최근 라이딩 1줄 요약 + 기간 PR 하이라이트
-    all_acts = all_analyzed["activities"]
-    if not all_acts.empty:
-        latest = all_acts.iloc[0]
-        latest_date = str(latest.get("start_date_local", ""))[:10]
-        latest_wpk = f"{latest['w_per_kg']:.2f} W/kg" if pd.notna(latest.get("w_per_kg")) else "파워 미기록"
-        with st.container(border=True):
-            st.markdown(
-                f"🏁 **최근 라이딩**: `{latest_date}` · **{latest['name']}** (`{latest['ride_style']}`) — "
-                f"**{latest['distance_km']:.1f} km** · **+{latest['elevation_gain_m']:,.0f} m** · "
-                f"평속 **{latest['avg_speed_kmh']:.1f} km/h** · **{latest_wpk}** · TSS **{latest['est_tss']:.0f}**"
-            )
-
-        hl = all_analyzed["highlights"]
-        pr_cols = st.columns(3)
-        with pr_cols[0]:
-            ld = hl.get("longest_distance") if isinstance(hl, dict) else None
-            ld_name = str(ld.get("name") or "")[:18] if isinstance(ld, dict) else None
-            st.metric("🛣️ 최장 거리 PR", f"{ld['distance_km']:.1f} km" if isinstance(ld, dict) else "-", delta=ld_name or None, delta_color="off")
-        with pr_cols[1]:
-            he = hl.get("highest_elevation") if isinstance(hl, dict) else None
-            he_name = str(he.get("name") or "")[:18] if isinstance(he, dict) else None
-            st.metric("⛰️ 최다 고도 PR", f"{he['elevation_gain_m']:,.0f} m" if isinstance(he, dict) else "-", delta=he_name or None, delta_color="off")
-        with pr_cols[2]:
-            hw = hl.get("highest_w_per_kg") if isinstance(hl, dict) else None
-            hw_name = str(hw.get("name") or "")[:18] if isinstance(hw, dict) else None
-            st.metric("⚡ 최고 W/kg PR", f"{hw['w_per_kg']:.2f} W/kg" if isinstance(hw, dict) else "파워 없음", delta=hw_name or None, delta_color="off")
-
-
-def render_view_power(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
-    """[power] ⚡ 파워 프로파일: 15초~60분 피크 파워 커브 + 강점/약점 및 라이더 성향 진단."""
+def render_view_power(user: dict[str, Any], user_raw_df: pd.DataFrame, embedded: bool = False) -> None:
+    """[power] 파워 프로파일: 15초~60분 피크 파워 커브 + 강점/약점 및 라이더 성향 진단."""
     safe_profile = ae.extract_safe_user_profile(user)
     ftp_w = float(safe_profile["ftp_w"])
     weight_kg = float(safe_profile["weight_kg"])
 
-    st.subheader("⚡ 파워 프로파일 & 강점·약점 정밀 진단")
+    if not embedded:
+        uic.render_subpage_glass_header(
+            title="파워 프로파일 & 강점·약점 정밀 진단",
+            subtitle=f"FTP {ftp_w:.0f}W · 체중 {weight_kg:.1f}kg 기준 15초~60분 지속 파워 분석",
+            badge_text=f"{ftp_w / weight_kg:.2f} W/kg",
+            icon_name="analysis",
+        )
+
     est_peaks, is_est = ae.estimate_peaks_from_activities(user_raw_df, ftp_w=ftp_w)
 
-    with st.expander("🎚️ 15초~60분 구간별 피크 파워 직접 입력 / 보정", expanded=user_raw_df.empty):
+    with st.expander("15초~60분 구간별 피크 파워 직접 입력 / 보정", expanded=user_raw_df.empty):
         if is_est:
             st.caption("현재 FTP와 동기화된 활동 파워를 바탕으로 추정치가 자동 입력되어 있습니다. 실제 측정값을 넣으면 즉시 재진단됩니다.")
         r1 = st.columns(4)
@@ -2695,7 +2855,7 @@ def render_view_power(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
     st.session_state["cached_weak_domains"] = profile_result["weak_domains"]
 
     with st.container(border=True):
-        st.markdown(f"#### 🏅 라이더 성향: **{profile_result['rider_type']}**")
+        st.markdown(f"#### 라이더 성향: **{profile_result['rider_type']}**")
         st.write(_escape_markdown_tilde(profile_result["rider_summary"]))
         c1, c2 = st.columns(2)
         strengths_text = _escape_markdown_tilde(", ".join(profile_result["strengths"])) if profile_result["strengths"] else "균형 발달"
@@ -2703,24 +2863,24 @@ def render_view_power(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
         c1.success(f"**강점 영역**: {strengths_text}")
         c2.warning(f"**보강(약점) 영역**: {weaknesses_text}")
 
-    prof_chart_df = profile_result["profile_df"][["duration", "현재 W/kg", "Coggan 목표 W/kg"]].melt(
-        id_vars=["duration"], var_name="구분", value_name="W/kg"
-    )
-    prof_chart = (
-        alt.Chart(prof_chart_df)
-        .mark_line(point=True, strokeWidth=2.5)
-        .encode(
-            x=alt.X("duration:N", sort=ae.DURATION_ORDER, title="지속 구간"),
-            y=alt.Y("W/kg:Q", title="W/kg"),
-            color=alt.Color(
-                "구분:N",
-                scale=alt.Scale(domain=["현재 W/kg", "Coggan 목표 W/kg"], range=["#2563EB", "#94A3B8"]),
-            ),
-            tooltip=["duration:N", "구분:N", alt.Tooltip("W/kg:Q", format=".2f")],
+    with st.container(border=True):
+        prof_chart_df = profile_result["profile_df"][["duration", "현재 W/kg", "Coggan 목표 W/kg"]].melt(
+            id_vars=["duration"], var_name="구분", value_name="W/kg"
         )
-        .properties(height=260)
-    )
-    st.altair_chart(prof_chart, width="stretch")
+        prof_chart = (
+            alt.Chart(prof_chart_df)
+            .mark_line(point=True, strokeWidth=2.6)
+            .encode(
+                x=alt.X("duration:N", sort=ae.DURATION_ORDER, title="지속 구간"),
+                y=alt.Y("W/kg:Q", title="W/kg"),
+                color=alt.Color(
+                    "구분:N",
+                    scale=alt.Scale(domain=["현재 W/kg", "Coggan 목표 W/kg"], range=["#4ADE80", "#818CF8"]),
+                ),
+                tooltip=["duration:N", "구분:N", alt.Tooltip("W/kg:Q", format=".2f")],
+            )
+        )
+        st.altair_chart(_style_altair_glass_chart(prof_chart, height=260), width="stretch")
 
     st.dataframe(
         profile_result["profile_df"][
@@ -2741,22 +2901,29 @@ def render_view_power(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
     )
 
 
-def render_view_load(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
-    """[load] 📈 체력 & 폼: 최근 90일 CTL(42일)/ATL(7일)/Form 추이 및 W-SUN 주간 강도 분포."""
+def render_view_load(user: dict[str, Any], user_raw_df: pd.DataFrame, embedded: bool = False) -> None:
+    """[load] 체력 & 폼: 최근 90일 CTL(42일)/ATL(7일)/Form 추이 및 W-SUN 주간 강도 분포."""
     safe_profile = ae.extract_safe_user_profile(user)
     ftp_w = float(safe_profile["ftp_w"])
 
-    st.subheader("📈 체력(CTL) · 피로(ATL) · 컨디션(Form) & 주간 강도")
+    if not embedded:
+        uic.render_subpage_glass_header(
+            title="체력(CTL) · 피로(ATL) · 컨디션(Form) 분석",
+            subtitle="최근 90일 PMC 지수이동평균 부하 추이 및 W-SUN 주간 강도 분포",
+            badge_text=f"FTP {ftp_w:.0f}W",
+            icon_name="analysis",
+        )
+
     pmc = ae.calculate_pmc_metrics(activities_df=user_raw_df, ftp_w=ftp_w)
     weekly_if = ae.analyze_weekly_volume_and_if(activities_df=user_raw_df, ftp_w=ftp_w)
 
     if not pmc["has_data"]:
-        st.info("동기화된 라이딩 활동이 없습니다. **🚴 라이딩 로그**에서 Strava 활동을 먼저 동기화해 주세요.")
+        st.info("동기화된 라이딩 활동이 없습니다. 좌측 레일의 **데이터 업로드·연동** 또는 **라이딩 로그** 메뉴에서 활동을 먼저 추가해 주세요.")
         return
 
     safe_load_prescription = _escape_markdown_tilde(pmc["recovery_prescription"])
     if pmc["overreaching_alert"]:
-        st.error(f"🚨 **{pmc['status_label']}** (Form {pmc['current_form']:+.1f}) — {safe_load_prescription}")
+        st.error(f"**[과부하 주의] {pmc['status_label']}** (Form {pmc['current_form']:+.1f}) — {safe_load_prescription}")
     else:
         st.info(f"**{pmc['status_label']}** (Form {pmc['current_form']:+.1f}) — {safe_load_prescription}")
 
@@ -2772,77 +2939,119 @@ def render_view_load(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
         m_cols[3].metric("최근 주간 TSS", "-")
 
     # 최근 90일 PMC 멀티라인 차트
-    st.caption("최근 90일 EMA CTL(42일) · ATL(7일) · Form(전일 CTL - 전일 ATL) · 빨간 점선: -30 과부하 경계")
-    pmc_melt = pmc["pmc_90d"][["date", "ctl", "atl", "form"]].rename(
-        columns={"ctl": "체력 (CTL)", "atl": "피로 (ATL)", "form": "Form (TSB)"}
-    ).melt(id_vars=["date"], var_name="지표", value_name="값")
-    base_lines = (
-        alt.Chart(pmc_melt)
-        .mark_line(strokeWidth=2.2)
-        .encode(
-            x=alt.X("date:T", title="날짜"),
-            y=alt.Y("값:Q", title="지수"),
-            color=alt.Color(
-                "지표:N",
-                scale=alt.Scale(
-                    domain=["체력 (CTL)", "피로 (ATL)", "Form (TSB)"],
-                    range=["#2563EB", "#EA580C", "#16A34A"],
-                ),
-            ),
-            tooltip=[
-                alt.Tooltip("date:T", title="날짜", format="%Y-%m-%d"),
-                alt.Tooltip("지표:N", title="지표"),
-                alt.Tooltip("값:Q", title="수치", format=".1f"),
-            ],
-        )
-    )
-    zero_rule = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(strokeDash=[4, 4], color="#64748B").encode(y="y:Q")
-    danger_rule = alt.Chart(pd.DataFrame({"y": [-30]})).mark_rule(strokeDash=[3, 3], color="#DC2626").encode(y="y:Q")
-    st.altair_chart((base_lines + zero_rule + danger_rule).properties(height=270), width="stretch")
-
-    # 주간(W-SUN) IF 강도 누적 막대 그래프
-    if weekly_if["has_data"] and not weekly_if["weekly_df"].empty:
-        st.divider()
-        st.markdown("#### 📊 주간(W-SUN) IF 강도 분포 및 볼륨 증감")
-        ov = weekly_if["overall_intensity"]
-        st.caption(
-            f"누적 강도 비율 — 저강도(IF<0.75): **{ov['low_pct']:.1f}%** · "
-            f"중강도(0.75~0.85): **{ov['mid_pct']:.1f}%** · 고강도(IF>0.85): **{ov['high_pct']:.1f}%**"
-        )
-        wdf = weekly_if["weekly_df"].tail(12).copy()
-        intensity_melt = wdf[["week_label", "low_h", "mid_h", "high_h"]].rename(
-            columns={
-                "low_h": "저강도 (IF<0.75)",
-                "mid_h": "중강도 (0.75~0.85)",
-                "high_h": "고강도 (IF>0.85)",
-            }
-        ).melt(id_vars=["week_label"], var_name="강도 구간", value_name="시간(h)")
-        stacked_bar = (
-            alt.Chart(intensity_melt)
-            .mark_bar()
+    with st.container(border=True):
+        st.caption("최근 90일 EMA CTL(42일) · ATL(7일) · Form(전일 CTL - 전일 ATL) · 코랄 점선: -30 과부하 경계")
+        pmc_melt = pmc["pmc_90d"][["date", "ctl", "atl", "form"]].rename(
+            columns={"ctl": "체력 (CTL)", "atl": "피로 (ATL)", "form": "Form (TSB)"}
+        ).melt(id_vars=["date"], var_name="지표", value_name="값")
+        base_lines = (
+            alt.Chart(pmc_melt)
+            .mark_line(strokeWidth=2.3)
             .encode(
-                x=alt.X("week_label:N", title="주 마감일 (일요일)", sort=None),
-                y=alt.Y("시간(h):Q", title="주행시간 (h)"),
+                x=alt.X("date:T", title="날짜"),
+                y=alt.Y("값:Q", title="지수"),
                 color=alt.Color(
-                    "강도 구간:N",
+                    "지표:N",
                     scale=alt.Scale(
-                        domain=["저강도 (IF<0.75)", "중강도 (0.75~0.85)", "고강도 (IF>0.85)"],
-                        range=["#3B82F6", "#F59E0B", "#EF4444"],
+                        domain=["체력 (CTL)", "피로 (ATL)", "Form (TSB)"],
+                        range=["#34D399", "#FB7185", "#FBBF24"],
                     ),
                 ),
                 tooltip=[
-                    alt.Tooltip("week_label:N", title="주 마감일"),
-                    alt.Tooltip("강도 구간:N", title="강도"),
-                    alt.Tooltip("시간(h):Q", title="시간(h)", format=".2f"),
+                    alt.Tooltip("date:T", title="날짜", format="%Y-%m-%d"),
+                    alt.Tooltip("지표:N", title="지표"),
+                    alt.Tooltip("값:Q", title="수치", format=".1f"),
                 ],
             )
-            .properties(height=230)
         )
-        st.altair_chart(stacked_bar, width="stretch")
+        zero_rule = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(strokeDash=[4, 4], color="#94A3B8").encode(y="y:Q")
+        danger_rule = alt.Chart(pd.DataFrame({"y": [-30]})).mark_rule(strokeDash=[3, 3], color="#FB7185").encode(y="y:Q")
+        st.altair_chart(_style_altair_glass_chart(base_lines + zero_rule + danger_rule, height=270), width="stretch")
+
+    # 주간(W-SUN) IF 강도 누적 막대 그래프
+    if weekly_if["has_data"] and not weekly_if["weekly_df"].empty:
+        with st.container(border=True):
+            st.markdown("#### 주간(W-SUN) IF 강도 분포 및 볼륨 증감")
+            ov = weekly_if["overall_intensity"]
+            st.caption(
+                f"누적 강도 비율 — 저강도(IF<0.75): **{ov['low_pct']:.1f}%** · "
+                f"중강도(0.75~0.85): **{ov['mid_pct']:.1f}%** · 고강도(IF>0.85): **{ov['high_pct']:.1f}%**"
+            )
+            wdf = weekly_if["weekly_df"].tail(12).copy()
+            intensity_melt = wdf[["week_label", "low_h", "mid_h", "high_h"]].rename(
+                columns={
+                    "low_h": "저강도 (IF<0.75)",
+                    "mid_h": "중강도 (0.75~0.85)",
+                    "high_h": "고강도 (IF>0.85)",
+                }
+            ).melt(id_vars=["week_label"], var_name="강도 구간", value_name="시간(h)")
+            stacked_bar = (
+                alt.Chart(intensity_melt)
+                .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                .encode(
+                    x=alt.X("week_label:N", title="주 마감일 (일요일)", sort=None),
+                    y=alt.Y("시간(h):Q", title="주행시간 (h)"),
+                    color=alt.Color(
+                        "강도 구간:N",
+                        scale=alt.Scale(
+                            domain=["저강도 (IF<0.75)", "중강도 (0.75~0.85)", "고강도 (IF>0.85)"],
+                            range=["#818CF8", "#FBBF24", "#FB7185"],
+                        ),
+                    ),
+                    tooltip=[
+                        alt.Tooltip("week_label:N", title="주 마감일"),
+                        alt.Tooltip("강도 구간:N", title="강도"),
+                        alt.Tooltip("시간(h):Q", title="시간(h)", format=".2f"),
+                    ],
+                )
+            )
+            st.altair_chart(_style_altair_glass_chart(stacked_bar, height=230), width="stretch")
+
+
+def render_view_analysis(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
+    """[analysis] 파워·부하 통합 분석 뷰: 훈련 부하(PMC)와 파워 프로파일 진단을 서브 토글로 전환한다."""
+    safe_profile = ae.extract_safe_user_profile(user)
+    ftp_w = float(safe_profile["ftp_w"])
+    weight_kg = float(safe_profile["weight_kg"])
+
+    uic.render_subpage_glass_header(
+        title="파워 프로파일 & 훈련 부하 분석",
+        subtitle="90일 PMC(CTL · ATL · TSB) 시계열 추이, 주간 IF 분포 및 15초~60분 피크 파워 정밀 진단",
+        badge_text=f"FTP {ftp_w:.0f}W · {ftp_w / weight_kg:.2f} W/kg",
+        icon_name="analysis",
+    )
+
+    if "analysis_sub_tab" not in st.session_state:
+        st.session_state["analysis_sub_tab"] = "load"
+    sub_tab = str(st.session_state.get("analysis_sub_tab", "load"))
+
+    sw_c1, sw_c2, _ = st.columns([1.2, 1.2, 2.4], gap="small")
+    if sw_c1.button(
+        "훈련 부하 · 폼 (PMC)",
+        key="btn_analysis_tab_load",
+        type="primary" if sub_tab == "load" else "secondary",
+        width="stretch",
+    ):
+        st.session_state["analysis_sub_tab"] = "load"
+        st.rerun()
+    if sw_c2.button(
+        "파워 프로파일 진단",
+        key="btn_analysis_tab_power",
+        type="primary" if sub_tab == "power" else "secondary",
+        width="stretch",
+    ):
+        st.session_state["analysis_sub_tab"] = "power"
+        st.rerun()
+
+    st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+    if sub_tab == "power":
+        render_view_power(user=user, user_raw_df=user_raw_df, embedded=True)
+    else:
+        render_view_load(user=user, user_raw_df=user_raw_df, embedded=True)
 
 
 def render_view_sim(user: dict[str, Any], bike_weight_kg: float) -> None:
-    """[sim] 🎯 W/kg 시뮬레이터: simulator_module.render_wkg_simulator 직접 호출."""
+    """[sim] W/kg 시뮬레이터: simulator_module.render_wkg_simulator 직접 호출."""
     user_ftp = user.get("ftp_w") if isinstance(user, dict) else None
     if user_ftp is None and isinstance(user, dict):
         user_ftp = user.get("ftp")
@@ -2862,33 +3071,39 @@ def render_view_sim(user: dict[str, Any], bike_weight_kg: float) -> None:
 
 
 def render_view_zones(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
-    """[zones] 🔥 훈련 처방 & 존: 목표 W/kg 역산 + 맞춤형 인터벌 블록 + 테이퍼링 + Coggan 7존 표."""
+    """[zones] 훈련 처방 & 존: 목표 W/kg 역산 + 맞춤형 인터벌 블록 + 테이퍼링 + Coggan 7존 표."""
     safe_profile = ae.extract_safe_user_profile(user)
     ftp_w = float(safe_profile["ftp_w"])
     weight_kg = float(safe_profile["weight_kg"])
 
-    st.subheader("🔥 맞춤형 훈련 처방 & Coggan 7존 · Sweet Spot")
+    uic.render_subpage_glass_header(
+        title="맞춤형 훈련 처방 & Coggan 7존 · Sweet Spot",
+        subtitle=f"라이더 FTP {ftp_w:.0f}W · 체중 {weight_kg:.1f}kg 기준 목표 파워비 역산 및 약점 보강 인터벌",
+        badge_text=f"{ftp_w / weight_kg:.2f} W/kg",
+        icon_name="zones",
+    )
 
-    cfg_col1, cfg_col2 = st.columns(2)
-    with cfg_col1:
-        goal_weight = st.number_input(
-            "목표 체중 (kg)",
-            min_value=35.0,
-            max_value=160.0,
-            value=float(safe_profile["goal_weight_kg"]),
-            step=0.1,
-            key="zones_goal_weight",
-        )
-    with cfg_col2:
-        goal_wpk = st.number_input(
-            "목표 W/kg",
-            min_value=1.50,
-            max_value=7.00,
-            value=float(safe_profile["goal_w_per_kg"]),
-            step=0.05,
-            format="%.2f",
-            key="zones_goal_wpk",
-        )
+    with st.container(border=True):
+        cfg_col1, cfg_col2 = st.columns(2)
+        with cfg_col1:
+            goal_weight = st.number_input(
+                "목표 체중 (kg)",
+                min_value=35.0,
+                max_value=160.0,
+                value=float(safe_profile["goal_weight_kg"]),
+                step=0.1,
+                key="zones_goal_weight",
+            )
+        with cfg_col2:
+            goal_wpk = st.number_input(
+                "목표 W/kg",
+                min_value=1.50,
+                max_value=7.00,
+                value=float(safe_profile["goal_w_per_kg"]),
+                step=0.05,
+                format="%.2f",
+                key="zones_goal_wpk",
+            )
 
     weak_domains = st.session_state.get("cached_weak_domains")
     if weak_domains is None:
@@ -2924,7 +3139,7 @@ def render_view_zones(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
         delta_color="off",
     )
 
-    st.markdown("#### 🏋️ 맞춤형 인터벌 블록 처방")
+    st.markdown("#### 맞춤형 인터벌 블록 처방")
     for block in plan["recommended_blocks"]:
         with st.container(border=True):
             st.markdown(
@@ -2934,12 +3149,12 @@ def render_view_zones(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
             st.markdown(f"- **처방**: {_escape_markdown_tilde(block['protocol'])}")
             st.caption(_escape_markdown_tilde(block["purpose"]))
 
-    with st.expander(r"🏁 목표일 2주 전 테이퍼링 가이드 (볼륨 41\~60% 축소 · 강도 유지)", expanded=False):
+    with st.expander(r"목표일 2주 전 테이퍼링 가이드 (볼륨 41\~60% 축소 · 강도 유지)", expanded=False):
         taper = plan["tapering_guide"]
         st.markdown(f"- {_escape_markdown_tilde(taper['week_minus_2'])}")
         st.markdown(f"- {_escape_markdown_tilde(taper['week_minus_1'])}")
 
-    st.markdown(f"#### 📋 Coggan 7존 + Sweet Spot 영역표 (FTP {ftp_w:.0f}W / {weight_kg:.1f}kg)")
+    st.markdown(f"#### Coggan 7존 + Sweet Spot 영역표 (FTP {ftp_w:.0f}W / {weight_kg:.1f}kg)")
     st.dataframe(zones_df, width="stretch", hide_index=True)
 
 
@@ -2952,12 +3167,17 @@ def render_view_logs(
     client_id: str,
     client_secret: str,
 ) -> None:
-    """[logs] 🚴 라이딩 로그: Strava 동기화 버튼 + 업힐/키워드/유형 필터링된 활동 내역 테이블."""
+    """[logs] 라이딩 로그: Strava 동기화 버튼 + 업힐/키워드/유형 필터링된 활동 내역 테이블."""
     safe_profile = ae.extract_safe_user_profile(user)
     ftp_w = float(safe_profile["ftp_w"])
     weight_kg = float(safe_profile["weight_kg"])
 
-    st.subheader("🚴 라이딩 로그 & 업힐 코스 검색")
+    uic.render_subpage_glass_header(
+        title="라이딩 로그 & 업힐 코스 검색",
+        subtitle="Strava 동기화 및 CSV 업로드로 저장된 본인 라이딩 기록을 기간·업힐·유형별로 조회합니다",
+        badge_text=f"총 {len(user_raw_df) if user_raw_df is not None else 0}건",
+        icon_name="logs",
+    )
 
     # 상단 Strava 동기화 액션 바
     with st.container(border=True):
@@ -2973,7 +3193,7 @@ def render_view_logs(
                 )
             with s_col2:
                 st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-                if st.button("🔄 Strava 라이딩 즉시 동기화", width="stretch", type="primary", key="logs_sync_btn"):
+                if st.button("Strava 라이딩 즉시 동기화", width="stretch", type="primary", key="logs_sync_btn"):
                     with st.spinner("Strava 라이딩 데이터를 불러오는 중..."):
                         try:
                             sync_result = sync_strava_activities(
@@ -2990,52 +3210,55 @@ def render_view_logs(
                                 f"(중복 건너뜀 {sync_result['skipped_duplicate']}건, "
                                 f"비라이딩 제외 {sync_result['skipped_non_ride']}건)"
                             )
+                            st.session_state["dashboard_refreshed_at"] = datetime.now(uic.KST_TZ).strftime(
+                                "%Y-%m-%d %H:%M"
+                            )
                             st.rerun()
                         except Exception as exc:
                             st.error(f"활동 동기화 실패: {_format_friendly_operational_error(exc)}")
         else:
             st.warning(
-                "아직 Strava 계정이 연동되지 않았습니다. 아래 버튼으로 연동하거나 상단 메뉴의 "
-                "**📂 CSV 파일 업로드** 버튼을 눌러 기록을 추가할 수 있습니다."
+                "아직 Strava 계정이 연동되지 않았습니다. 아래 버튼으로 연동하거나 좌측 레일의 "
+                "**데이터 업로드·연동** 메뉴에서 CSV 파일을 업로드해 기록을 추가할 수 있습니다."
             )
-            st.link_button("🟠 Connect with Strava", auth_url, width="stretch", type="primary")
+            st.link_button("Connect with Strava", auth_url, width="stretch", type="primary")
 
     if user_raw_df is None or user_raw_df.empty:
         st.info(
-            "저장된 라이딩 활동이 없습니다. 위 **Strava 연동·동기화** 또는 상단 메뉴의 "
-            "**📂 CSV 파일 업로드** 버튼을 이용해 주세요."
+            "저장된 라이딩 활동이 없습니다. 위 **Strava 연동·동기화** 또는 좌측 레일의 "
+            "**데이터 업로드·연동** 메뉴를 이용해 주세요."
         )
         return
 
-    # 기간 + 키워드 + 유형 + 업힐 프리셋 필터
-    f_row1 = st.columns([1.1, 1.5, 1.4])
-    with f_row1[0]:
-        period_label = st.selectbox(
-            "분석 기간",
-            options=["최근 7일", "최근 30일", "최근 90일", "올해", "전체"],
-            index=4,
-            key="logs_period_select",
-        )
-    with f_row1[1]:
-        search_keyword = st.text_input(
-            "라이딩명 / 코스 키워드 검색",
-            placeholder="예: 남산, 북악, 한강, 구룡령...",
-            key="logs_keyword_input",
-        )
-    with f_row1[2]:
-        uphill_mode = st.selectbox(
-            "업힐 코스 필터",
-            options=["전체 라이딩"] + UPHILL_PRESET_OPTIONS,
-            index=0,
-            key="logs_uphill_filter",
-        )
+    with st.container(border=True):
+        f_row1 = st.columns([1.1, 1.5, 1.4])
+        with f_row1[0]:
+            period_label = st.selectbox(
+                "분석 기간",
+                options=["최근 7일", "최근 30일", "최근 90일", "올해", "전체"],
+                index=4,
+                key="logs_period_select",
+            )
+        with f_row1[1]:
+            search_keyword = st.text_input(
+                "라이딩명 / 코스 키워드 검색",
+                placeholder="예: 남산, 북악, 한강, 구룡령...",
+                key="logs_keyword_input",
+            )
+        with f_row1[2]:
+            uphill_mode = st.selectbox(
+                "업힐 코스 필터",
+                options=["전체 라이딩"] + UPHILL_PRESET_OPTIONS,
+                index=0,
+                key="logs_uphill_filter",
+            )
 
-    selected_styles = st.multiselect(
-        "라이딩 유형 필터",
-        options=RIDE_STYLE_ORDER,
-        default=RIDE_STYLE_ORDER,
-        key="logs_style_multiselect",
-    )
+        selected_styles = st.multiselect(
+            "라이딩 유형 필터",
+            options=RIDE_STYLE_ORDER,
+            default=RIDE_STYLE_ORDER,
+            key="logs_style_multiselect",
+        )
 
     period_df = filter_activities_by_period(user_raw_df, period_label)
     analyzed = analyze_user_activities(
@@ -3110,29 +3333,214 @@ def render_view_logs(
     st.dataframe(display_df, width="stretch", hide_index=True)
 
 
+def render_view_sync(
+    worksheets: dict[str, Any],
+    user: dict[str, Any],
+    user_raw_df: pd.DataFrame,
+    token_record: dict[str, Any] | None,
+    auth_url: str,
+    oauth_debug: dict[str, Any],
+    redirect_info: dict[str, Any],
+    client_id: str,
+    client_secret: str,
+    current_weight: float,
+    current_target_weight: float,
+    bike_weight_kg: float,
+    is_admin: bool,
+) -> None:
+    """[sync] 데이터 업로드·연동 뷰: CSV 파일 업로드, Strava OAuth 연동·동기화·삭제, 프로필 설정 및 로그아웃."""
+    current_user_id = str(user.get("user_id", "")).strip()
+    user_ftp = float(user.get("ftp_w", 225.0) or 225.0)
+    role_text = "관리자" if is_admin else "일반 회원"
+
+    uic.render_subpage_glass_header(
+        title="데이터 업로드 · Strava 연동 · 계정 설정",
+        subtitle=(
+            f"{user['nickname']} (@{user['username']}) · 권한: {role_text} · "
+            f"FTP {user_ftp:.0f}W · 체중 {current_weight:.1f}kg"
+        ),
+        badge_text="Strava 연동됨" if token_record else "Strava 미연동",
+        icon_name="sync",
+    )
+
+    # 1. CSV 업로드 패널 (Garmin / Zwift / MyWhoosh)
+    st.session_state["csv_panel_open"] = False
+    render_csv_upload_panel(
+        activities_ws=worksheets["activities"],
+        user=user,
+        ftp_w=user_ftp,
+        existing_user_activities_df=user_raw_df,
+        read_latest_activities_fn=lambda ws: read_worksheet_df(
+            ws, WORKSHEET_SCHEMAS["activities"], use_cache=False
+        ),
+        clear_cache_fn=clear_sheets_cache,
+        format_error_fn=_format_friendly_operational_error,
+        expanded=True,
+    )
+
+    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+
+    # 2. Strava OAuth 연동 · 동기화 · 설정 점검 · 연동 해제
+    with st.container(border=True):
+        st.markdown("##### Strava 계정 연동 및 활동 동기화")
+        if oauth_debug["host_mismatch"] or not redirect_info["is_valid"]:
+            st.warning(
+                "Strava `redirect_uri` 도메인 설정을 확인해 주세요. "
+                "아래 **Strava 연동 설정 점검**에서 일치 여부를 확인할 수 있습니다."
+            )
+
+        if token_record:
+            kst_tz = timezone(timedelta(hours=9))
+            expires_dt = datetime.fromtimestamp(token_record["expires_at"], tz=kst_tz).strftime("%Y-%m-%d %H:%M KST")
+            st.success(f"Strava 연동됨 (Athlete ID: {token_record['strava_athlete_id']}) · 토큰 만료 예정: {expires_dt}")
+
+            sc1, sc2, sc3 = st.columns([1.3, 1.3, 1.1])
+            with sc1:
+                max_pages = st.selectbox(
+                    "동기화 조회 범위",
+                    options=[1, 3, 5, 10],
+                    index=1,
+                    format_func=lambda p: f"최대 최근 {p * 100}개 활동 확인",
+                    key="sync_view_max_pages",
+                )
+            with sc2:
+                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                if st.button("Strava 라이딩 동기화", width="stretch", type="primary", key="sync_view_btn"):
+                    with st.spinner("Strava 라이딩 데이터를 불러오는 중..."):
+                        try:
+                            sync_result = sync_strava_activities(
+                                tokens_ws=worksheets["tokens"],
+                                activities_ws=worksheets["activities"],
+                                user_id=current_user_id,
+                                client_id=client_id,
+                                client_secret=client_secret,
+                                max_pages=int(max_pages),
+                                per_page=100,
+                            )
+                            st.session_state["flash_success"] = (
+                                f"동기화 완료: 신규 라이딩 {sync_result['added']}건 추가 "
+                                f"(중복 건너뜀 {sync_result['skipped_duplicate']}건, "
+                                f"비라이딩 제외 {sync_result['skipped_non_ride']}건)"
+                            )
+                            st.session_state["dashboard_refreshed_at"] = datetime.now(uic.KST_TZ).strftime(
+                                "%Y-%m-%d %H:%M"
+                            )
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"활동 동기화 실패: {_format_friendly_operational_error(exc)}")
+            with sc3:
+                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                st.link_button("Connect with Strava (재연동)", auth_url, width="stretch")
+        else:
+            st.warning("아직 Strava 계정이 연동되지 않았습니다.")
+            st.link_button("Connect with Strava", auth_url, width="stretch", type="primary")
+
+        with st.expander(
+            "Strava 연동 설정 점검 (오류 시 확인)",
+            expanded=bool(oauth_debug["host_mismatch"] or not redirect_info["is_valid"]),
+        ):
+            for warn_msg in oauth_debug["warnings"]:
+                st.warning(warn_msg)
+            st.caption("1) Streamlit Secrets `[strava] redirect_uri` (정규화 적용값)")
+            st.code(oauth_debug["redirect_uri"] or "(미설정)", language="text")
+            st.caption("2) Strava API 설정 `Authorization Callback Domain` 입력값")
+            st.code(oauth_debug["callback_domain"] or "(확인 불가)", language="text")
+            st.caption("3) 생성된 Strava Authorize URL (`state` 마스킹됨)")
+            st.code(oauth_debug["masked_auth_url"], language="text")
+
+        with st.expander("Strava 연동 해제 및 내 데이터 삭제", expanded=False):
+            st.caption(
+                "Strava 연동 권한을 해제하고, 이 앱에 저장된 본인의 Strava 토큰 및 모든 라이딩 기록을 영구 삭제합니다. "
+                "(다른 회원의 데이터에는 영향이 없습니다.)"
+            )
+            confirm_delete = st.checkbox(
+                "내 Strava 토큰과 저장된 라이딩 기록을 모두 삭제하는 것에 동의합니다.",
+                key="confirm_delete_strava_data",
+            )
+            if st.button(
+                "연동 해제 및 내 데이터 즉시 삭제",
+                width="stretch",
+                disabled=not confirm_delete,
+                key="btn_disconnect_delete_strava",
+            ):
+                with st.spinner("Strava 연동 해제 및 본인 데이터 삭제 중..."):
+                    try:
+                        del_res = disconnect_strava_and_delete_user_data(
+                            tokens_ws=worksheets["tokens"],
+                            activities_ws=worksheets["activities"],
+                            user_id=current_user_id,
+                        )
+                        st.session_state["flash_success"] = (
+                            f"Strava 연동 해제 및 데이터 삭제가 완료되었습니다. "
+                            f"(토큰 {del_res['deleted_tokens']}건, 활동 기록 {del_res['deleted_activities']}건 삭제)"
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"데이터 삭제 중 오류가 발생했습니다: {_format_friendly_operational_error(exc)}")
+
+    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+
+    # 3. 내 신체 · FTP 프로필 수정 및 계정 로그아웃
+    col_prof, col_acct = st.columns([2.3, 1.0], gap="medium")
+    with col_prof:
+        st.markdown("##### 내 신체 · FTP 프로필 설정")
+        _render_profile_editor_form(
+            users_ws=worksheets["users"],
+            user=user,
+            current_weight=current_weight,
+            current_target_weight=current_target_weight,
+            bike_weight_kg=bike_weight_kg,
+            form_key="sync_view_profile_update_form",
+        )
+    with col_acct:
+        with st.container(border=True):
+            st.markdown("##### 세션 관리")
+            st.caption(
+                f"현재 로그인 계정: **{user['nickname']}** (`{user['username']}`)\n\n"
+                "공용 기기 사용 후에는 로그아웃해 세션을 안전하게 종료하세요."
+            )
+            if st.button("로그아웃", width="stretch", key="sync_view_logout_btn"):
+                for pop_key in (
+                    "user",
+                    "active_app_view",
+                    "bike_weight_kg",
+                    "csv_panel_open",
+                    "sim_target_weight",
+                    "sim_target_ftp",
+                    "zones_goal_weight",
+                    "cached_weak_domains",
+                    "dashboard_refreshed_at",
+                    "home_unit_mode",
+                    "home_workout_env",
+                ):
+                    st.session_state.pop(pop_key, None)
+                st.rerun()
+
+
 def render_view_admin(
     worksheets: dict[str, Any],
     user: dict[str, Any],
     users_df: pd.DataFrame,
     raw_activities_df: pd.DataFrame,
 ) -> None:
-    """[admin] 🛡️ 관리자 전용 회원 관리 뷰: 가입자 현황, Strava 연동 매칭, 권한 변경, 비밀번호 초기화, 강퇴."""
+    """[admin] 관리자 전용 회원 관리 뷰: 가입자 현황, Strava 연동 매칭, 권한 변경, 비밀번호 초기화, 강퇴."""
+    _ = users_df
     if not is_admin_user(user):
         st.error("관리자 권한이 필요한 메뉴입니다.")
         return
 
-    head_col, refresh_col = st.columns([3.2, 1.0])
-    with head_col:
-        st.subheader("🛡️ 관리자 · 가입 회원 관리")
+    uic.render_subpage_glass_header(
+        title="관리자 · 가입 회원 관리",
+        subtitle="Google Sheets users·tokens 탭을 user_id 기준으로 매칭해 연동 현황 확인 및 권한·강퇴를 관리합니다",
+        badge_text="Admin Console",
+        icon_name="admin",
+    )
+
+    _, refresh_col = st.columns([3.3, 1.0])
     with refresh_col:
-        if st.button("🔄 목록 새로고침", width="stretch", key="admin_refresh_members_btn"):
+        if st.button("회원 목록 새로고침", width="stretch", key="admin_refresh_members_btn"):
             clear_admin_members_cache()
             st.rerun()
-
-    st.caption(
-        "구글 시트 `users`·`tokens` 탭을 `user_id` 기준으로 매칭(60초 캐시)해 Strava 연동 현황을 한눈에 확인하고, "
-        "회원 권한 변경·임시 비밀번호 재설정·강퇴를 수행할 수 있습니다. (비밀번호 해시와 토큰 원문은 비노출)"
-    )
 
     admin_usernames_key = tuple(sorted(get_configured_admin_usernames()))
     members_df = load_admin_members_with_strava_cached(
@@ -3164,65 +3572,60 @@ def render_view_admin(
     linked_count = int(members_df["strava_linked"].sum())
     unlinked_count = total_members - linked_count
 
-    # -----------------------------------------------------------------------
-    # 1. 회원 목록 상단 3열 요약 지표 (전체 가입 회원 / Strava 연동 완료 / 미연동)
-    # -----------------------------------------------------------------------
     metric_cols = st.columns(3)
     metric_cols[0].metric("전체 가입 회원 수", f"{total_members}명")
     metric_cols[1].metric("Strava 연동 완료 수", f"{linked_count}명")
     metric_cols[2].metric("미연동 회원 수", f"{unlinked_count}명")
 
-    # -----------------------------------------------------------------------
-    # 2. 가입 회원 목록 검색 및 필터 테이블 (비밀번호 제외, 한글 컬럼명)
-    # -----------------------------------------------------------------------
-    st.markdown("#### 📋 가입 회원 목록")
-    f_cols = st.columns([1.8, 1.0, 1.0])
-    search_q = f_cols[0].text_input(
-        "회원 검색 (아이디/닉네임)",
-        placeholder="예: kim, 라이더",
-        key="admin_member_search",
-    ).strip().lower()
-    role_filter = f_cols[1].selectbox(
-        "권한 필터",
-        options=["전체", "관리자", "일반 회원"],
-        key="admin_role_filter",
-    )
-    link_filter = f_cols[2].selectbox(
-        "Strava 연동",
-        options=["전체", "✅ 연동됨", "❌ 미연동"],
-        key="admin_link_filter",
-    )
-
-    filtered_df = members_df.copy()
-    if search_q:
-        mask_q = (
-            filtered_df["username"].str.lower().str.contains(search_q, na=False, regex=False)
-            | filtered_df["nickname"].str.lower().str.contains(search_q, na=False, regex=False)
+    with st.container(border=True):
+        st.markdown("#### 가입 회원 목록")
+        f_cols = st.columns([1.8, 1.0, 1.0])
+        search_q = f_cols[0].text_input(
+            "회원 검색 (아이디/닉네임)",
+            placeholder="예: kim, 라이더",
+            key="admin_member_search",
+        ).strip().lower()
+        role_filter = f_cols[1].selectbox(
+            "권한 필터",
+            options=["전체", "관리자", "일반 회원"],
+            key="admin_role_filter",
         )
-        filtered_df = filtered_df[mask_q]
-    if role_filter == "관리자":
-        filtered_df = filtered_df[filtered_df["role_effective"] == "admin"]
-    elif role_filter == "일반 회원":
-        filtered_df = filtered_df[filtered_df["role_effective"] != "admin"]
-    if link_filter == "✅ 연동됨":
-        filtered_df = filtered_df[filtered_df["strava_linked"]]
-    elif link_filter == "❌ 미연동":
-        filtered_df = filtered_df[~filtered_df["strava_linked"]]
+        link_filter = f_cols[2].selectbox(
+            "Strava 연동",
+            options=["전체", "연동됨", "미연동"],
+            key="admin_link_filter",
+        )
 
-    display_members = filtered_df[
-        ["username", "nickname", "strava_status", "ftp_w", "weight_kg", "role_label", "status_label"]
-    ].rename(
-        columns={
-            "username": "아이디",
-            "nickname": "닉네임",
-            "strava_status": "Strava 연동",
-            "ftp_w": "FTP",
-            "weight_kg": "체중",
-            "role_label": "권한",
-            "status_label": "계정 상태",
-        }
-    )
-    st.dataframe(display_members, width="stretch", hide_index=True)
+        filtered_df = members_df.copy()
+        if search_q:
+            mask_q = (
+                filtered_df["username"].str.lower().str.contains(search_q, na=False, regex=False)
+                | filtered_df["nickname"].str.lower().str.contains(search_q, na=False, regex=False)
+            )
+            filtered_df = filtered_df[mask_q]
+        if role_filter == "관리자":
+            filtered_df = filtered_df[filtered_df["role_effective"] == "admin"]
+        elif role_filter == "일반 회원":
+            filtered_df = filtered_df[filtered_df["role_effective"] != "admin"]
+        if link_filter == "연동됨":
+            filtered_df = filtered_df[filtered_df["strava_linked"]]
+        elif link_filter == "미연동":
+            filtered_df = filtered_df[~filtered_df["strava_linked"]]
+
+        display_members = filtered_df[
+            ["username", "nickname", "strava_status", "ftp_w", "weight_kg", "role_label", "status_label"]
+        ].rename(
+            columns={
+                "username": "아이디",
+                "nickname": "닉네임",
+                "strava_status": "Strava 연동",
+                "ftp_w": "FTP",
+                "weight_kg": "체중",
+                "role_label": "권한",
+                "status_label": "계정 상태",
+            }
+        )
+        st.dataframe(display_members, width="stretch", hide_index=True)
 
     member_records = members_df.to_dict(orient="records")
     current_user_id = str(user["user_id"]).strip()
@@ -3232,11 +3635,8 @@ def render_view_admin(
     ]
     option_to_rec = dict(zip(all_member_options, member_records))
 
-    # -----------------------------------------------------------------------
-    # 3. 회원 강퇴 및 데이터 영구 삭제 (2중 안전 확인)
-    # -----------------------------------------------------------------------
-    st.divider()
-    with st.expander("🚫 회원 강퇴 및 데이터 영구 삭제", expanded=True):
+    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
+    with st.expander("회원 강퇴 및 데이터 영구 삭제", expanded=True):
         expel_candidates = [rec for rec in member_records if rec["user_id"] != current_user_id]
         if not expel_candidates:
             st.info("강퇴할 수 있는 다른 가입 회원이 없습니다. (본인 계정은 강퇴할 수 없습니다.)")
@@ -3272,7 +3672,7 @@ def render_view_admin(
 
             can_expel = confirm_expel_check and (confirm_username_input == target_rec["username"].lower())
             if st.button(
-                f"🚫 {target_rec['nickname']} (@{target_rec['username']}) 영구 강퇴 실행",
+                f"{target_rec['nickname']} (@{target_rec['username']}) 영구 강퇴 실행",
                 type="primary",
                 width="stretch",
                 disabled=not can_expel,
@@ -3290,10 +3690,7 @@ def render_view_admin(
                     st.session_state["flash_error"] = msg
                 st.rerun()
 
-    # -----------------------------------------------------------------------
-    # 3. 회원 권한 변경 (관리자 승격 / 일반 회원 전환)
-    # -----------------------------------------------------------------------
-    with st.expander("👑 회원 권한 변경 (관리자 지정 / 해제)", expanded=False):
+    with st.expander("회원 권한 변경 (관리자 지정 / 해제)", expanded=False):
         selected_role_label = st.selectbox(
             "권한 변경 대상 회원",
             options=all_member_options,
@@ -3304,7 +3701,7 @@ def render_view_admin(
             "변경할 권한",
             options=["member", "admin"],
             index=1 if role_target["role_effective"] == "admin" else 0,
-            format_func=lambda r: "👑 관리자 (admin)" if r == "admin" else "일반 회원 (member)",
+            format_func=lambda r: "관리자 (admin)" if r == "admin" else "일반 회원 (member)",
             horizontal=True,
             key="admin_role_new_value",
         )
@@ -3321,10 +3718,7 @@ def render_view_admin(
                 st.session_state["flash_error"] = msg
             st.rerun()
 
-    # -----------------------------------------------------------------------
-    # 4. 회원 임시 비밀번호 재설정
-    # -----------------------------------------------------------------------
-    with st.expander("🔑 회원 임시 비밀번호 재설정", expanded=False):
+    with st.expander("회원 임시 비밀번호 재설정", expanded=False):
         with st.form("admin_reset_password_form", clear_on_submit=True):
             selected_pw_label = st.selectbox(
                 "비밀번호 재설정 대상 회원",
@@ -3353,7 +3747,7 @@ def render_view_admin(
 
 
 def _render_dashboard(worksheets: dict[str, Any]) -> None:
-    """로그인한 회원의 단일 뷰(Single-View) 모바일 퍼스트 대시보드를 렌더링한다."""
+    """로그인한 회원의 좌측 아이콘 레일 기반 글래스모피즘 대시보드를 렌더링한다."""
     session_user = st.session_state["user"]
     current_user_id = str(session_user["user_id"]).strip()
 
@@ -3386,7 +3780,6 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
     redirect_info = normalize_redirect_uri(raw_redirect_uri, request_host=request_host)
     redirect_uri = redirect_info["redirect_uri"] or raw_redirect_uri
 
-    # 플래시 메시지 표시
     if st.session_state.get("flash_success"):
         st.success(st.session_state.pop("flash_success"))
     if st.session_state.get("flash_error"):
@@ -3407,138 +3800,6 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
         oauth_debug["host_mismatch"],
     )
 
-    # -----------------------------------------------------------------------
-    # 사이드바: Strava 연동·동기화·삭제·설정 점검 / 프로필 수정 / 로그아웃
-    # -----------------------------------------------------------------------
-    with st.sidebar:
-        role_badge = " 👑" if is_admin else ""
-        st.header(f"👋 {user['nickname']}님{role_badge}")
-        st.caption(
-            f"아이디: `{user['username']}` | "
-            f"권한: **{'관리자' if is_admin else '회원'}** | "
-            f"FTP: **{float(user.get('ftp_w', 225.0)):.0f}W** | "
-            f"체중: **{current_weight:.1f}kg**"
-        )
-
-        st.divider()
-        st.subheader("🔗 Strava 연동 및 동기화")
-        if oauth_debug["host_mismatch"] or not redirect_info["is_valid"]:
-            st.warning(
-                "Strava `redirect_uri` 도메인 설정을 확인해 주세요. "
-                "아래 **Strava 연동 설정 점검**에서 일치 여부를 확인할 수 있습니다."
-            )
-
-        if token_record:
-            kst_tz = timezone(timedelta(hours=9))
-            expires_dt = datetime.fromtimestamp(token_record["expires_at"], tz=kst_tz).strftime("%Y-%m-%d %H:%M KST")
-            st.success(f"Strava 연동됨 (Athlete ID: {token_record['strava_athlete_id']})")
-            st.caption(f"토큰 만료 예정: {expires_dt} (만료 5분 전 자동 갱신)")
-
-            max_pages = st.selectbox(
-                "동기화 조회 범위",
-                options=[1, 3, 5, 10],
-                index=1,
-                format_func=lambda p: f"최대 최근 {p * 100}개 활동 확인",
-                key="sidebar_sync_max_pages",
-            )
-            if st.button("🔄 Strava 라이딩 동기화", width="stretch", type="primary", key="sidebar_sync_btn"):
-                with st.spinner("Strava 라이딩 데이터를 불러오는 중..."):
-                    try:
-                        sync_result = sync_strava_activities(
-                            tokens_ws=worksheets["tokens"],
-                            activities_ws=worksheets["activities"],
-                            user_id=current_user_id,
-                            client_id=client_id,
-                            client_secret=client_secret,
-                            max_pages=int(max_pages),
-                            per_page=100,
-                        )
-                        st.session_state["flash_success"] = (
-                            f"동기화 완료: 신규 라이딩 {sync_result['added']}건 추가 "
-                            f"(중복 건너뜀 {sync_result['skipped_duplicate']}건, "
-                            f"비라이딩 제외 {sync_result['skipped_non_ride']}건)"
-                        )
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"활동 동기화 실패: {_format_friendly_operational_error(exc)}")
-
-            st.link_button("Connect with Strava (다시 연동)", auth_url, width="stretch")
-        else:
-            st.warning("아직 Strava 계정이 연동되지 않았습니다.")
-            st.link_button("🟠 Connect with Strava", auth_url, width="stretch", type="primary")
-
-        with st.expander("🗑️ Strava 연동 해제 및 내 데이터 삭제"):
-            st.caption(
-                "Strava 연동 권한을 해제하고, 이 앱에 저장된 본인의 Strava 토큰 및 모든 라이딩 기록을 영구 삭제합니다. "
-                "(다른 회원의 데이터에는 영향이 없습니다.)"
-            )
-            confirm_delete = st.checkbox(
-                "내 Strava 토큰과 저장된 라이딩 기록을 모두 삭제하는 것에 동의합니다.",
-                key="confirm_delete_strava_data",
-            )
-            if st.button(
-                "연동 해제 및 내 데이터 즉시 삭제",
-                width="stretch",
-                disabled=not confirm_delete,
-                key="btn_disconnect_delete_strava",
-            ):
-                with st.spinner("Strava 연동 해제 및 본인 데이터 삭제 중..."):
-                    try:
-                        del_res = disconnect_strava_and_delete_user_data(
-                            tokens_ws=worksheets["tokens"],
-                            activities_ws=worksheets["activities"],
-                            user_id=current_user_id,
-                        )
-                        st.session_state["flash_success"] = (
-                            f"Strava 연동 해제 및 데이터 삭제가 완료되었습니다. "
-                            f"(토큰 {del_res['deleted_tokens']}건, 활동 기록 {del_res['deleted_activities']}건 삭제)"
-                        )
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"데이터 삭제 중 오류가 발생했습니다: {_format_friendly_operational_error(exc)}")
-
-        with st.expander(
-            "🛠️ Strava 연동 설정 점검 (오류 시 확인)",
-            expanded=bool(oauth_debug["host_mismatch"] or not redirect_info["is_valid"]),
-        ):
-            for warn_msg in oauth_debug["warnings"]:
-                st.warning(warn_msg)
-            st.caption("1) Streamlit Secrets `[strava] redirect_uri` (정규화 적용값)")
-            st.code(oauth_debug["redirect_uri"] or "(미설정)", language="text")
-            st.caption("2) Strava API 설정 `Authorization Callback Domain` 입력값")
-            st.code(oauth_debug["callback_domain"] or "(확인 불가)", language="text")
-            st.caption("3) 생성된 Strava Authorize URL (`state` 마스킹됨)")
-            st.code(oauth_debug["masked_auth_url"], language="text")
-
-        st.divider()
-        with st.expander("⚙️ 내 신체/FTP 프로필 수정", expanded=False):
-            _render_profile_editor_form(
-                users_ws=worksheets["users"],
-                user=user,
-                current_weight=current_weight,
-                current_target_weight=current_target_weight,
-                bike_weight_kg=bike_weight_kg,
-                form_key="sidebar_profile_update_form",
-            )
-
-        st.divider()
-        if st.button("로그아웃", width="stretch", key="sidebar_logout_btn"):
-            for pop_key in (
-                "user",
-                "active_app_view",
-                "bike_weight_kg",
-                "csv_panel_open",
-                "sim_target_weight",
-                "sim_target_ftp",
-                "zones_goal_weight",
-                "cached_weak_domains",
-            ):
-                st.session_state.pop(pop_key, None)
-            st.rerun()
-
-    # -----------------------------------------------------------------------
-    # 메인 단일 뷰 스위처: 본인 활동 격리 로드 후 선택된 뷰 1개만 렌더링
-    # -----------------------------------------------------------------------
     raw_activities_df = read_worksheet_df(worksheets["activities"], WORKSHEET_SCHEMAS["activities"])
     user_raw_df = (
         raw_activities_df[raw_activities_df["user_id"].astype(str).str.strip() == str(current_user_id).strip()].copy()
@@ -3554,7 +3815,9 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
             current_weight=current_weight,
             current_target_weight=current_target_weight,
             bike_weight_kg=bike_weight_kg,
+            has_strava_token=bool(token_record),
         ),
+        "analysis": lambda: render_view_analysis(user=user, user_raw_df=user_raw_df),
         "power": lambda: render_view_power(user=user, user_raw_df=user_raw_df),
         "load": lambda: render_view_load(user=user, user_raw_df=user_raw_df),
         "sim": lambda: render_view_sim(user=user, bike_weight_kg=bike_weight_kg),
@@ -3568,6 +3831,21 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
             client_id=client_id,
             client_secret=client_secret,
         ),
+        "sync": lambda: render_view_sync(
+            worksheets=worksheets,
+            user=user,
+            user_raw_df=user_raw_df,
+            token_record=token_record,
+            auth_url=auth_url,
+            oauth_debug=oauth_debug,
+            redirect_info=redirect_info,
+            client_id=client_id,
+            client_secret=client_secret,
+            current_weight=current_weight,
+            current_target_weight=current_target_weight,
+            bike_weight_kg=bike_weight_kg,
+            is_admin=is_admin,
+        ),
     }
 
     if is_admin:
@@ -3580,20 +3858,6 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
 
     user_ftp_for_shell = float(user.get("ftp_w", 225.0) or 225.0)
 
-    def _render_nav_csv_uploader() -> None:
-        render_csv_upload_panel(
-            activities_ws=worksheets["activities"],
-            user=user,
-            ftp_w=user_ftp_for_shell,
-            existing_user_activities_df=user_raw_df,
-            read_latest_activities_fn=lambda ws: read_worksheet_df(
-                ws, WORKSHEET_SCHEMAS["activities"], use_cache=False
-            ),
-            clear_cache_fn=clear_sheets_cache,
-            format_error_fn=_format_friendly_operational_error,
-            expanded=False,
-        )
-
     render_app_shell(
         view_handlers=view_handlers,
         rider_name=str(user.get("nickname") or user.get("username") or "라이더"),
@@ -3602,7 +3866,6 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
         target_weight_kg=current_target_weight,
         bike_weight_kg=bike_weight_kg,
         is_admin=is_admin,
-        between_sim_and_zones_renderer=_render_nav_csv_uploader,
     )
 
     _render_privacy_and_strava_footer()
@@ -3611,9 +3874,10 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
 def main() -> None:
     """Streamlit 애플리케이션 진입점."""
     st.set_page_config(
-        page_title="멤버쉽 라이딩 분석",
+        page_title="멤버십 라이딩 분석",
         page_icon="icon.png",
         layout="wide",
+        initial_sidebar_state="collapsed",
     )
 
     # 모바일 홈 화면 바로가기 커스텀 아이콘 동적 주입 (캐시 방지 쿼리 포함)
@@ -3660,7 +3924,8 @@ def main() -> None:
 
     secrets_ok, secrets_err = _validate_secrets()
     if not secrets_ok:
-        st.title("🚴 지인용 Strava 라이딩 분석")
+        uic.inject_global_glass_css(show_rail=False)
+        st.title("멤버십 라이딩 분석")
         st.error(f"환경 설정(`.streamlit/secrets.toml`)이 완료되지 않았습니다. ({secrets_err})")
         st.info("`.streamlit/secrets.toml.example`을 복사해 `.streamlit/secrets.toml` 파일을 생성하고 값을 채워 주세요.")
         st.stop()
@@ -3668,18 +3933,28 @@ def main() -> None:
     try:
         _, worksheets = _get_worksheets_with_reconnect()
     except Exception as exc:
-        st.title("🚴 지인용 Strava 라이딩 분석")
+        uic.inject_global_glass_css(show_rail=False)
+        st.title("멤버십 라이딩 분석")
         st.error(f"Google Sheets 연결 또는 워크시트 초기화 실패: {_format_friendly_operational_error(exc)}")
         st.info("서비스 계정 이메일(`client_email`)에 해당 스프레드시트 편집 권한이 공유되어 있는지 확인해 주세요.")
         st.stop()
 
-    # OAuth 콜백 처리 (?code=...&state=...)
-    _handle_strava_oauth_callback(worksheets)
+    # OAuth 콜백 및 화면 렌더링 시 전체 스택트레이스 대신 짧은 안내 메시지만 표시
+    try:
+        _handle_strava_oauth_callback(worksheets)
+    except Exception as exc:
+        logger.warning("OAuth callback error: %s", exc)
+        st.warning("Strava 연동 처리 중 일시적인 오류가 발생했습니다. 다시 로그인 후 시도해 주세요.")
 
-    if "user" not in st.session_state or not st.session_state["user"]:
-        _render_auth_page(worksheets["users"])
-    else:
-        _render_dashboard(worksheets)
+    try:
+        if "user" not in st.session_state or not st.session_state["user"]:
+            _render_auth_page(worksheets["users"])
+        else:
+            _render_dashboard(worksheets)
+    except Exception as exc:
+        logger.warning("Application render error: %s", exc)
+        uic.inject_global_glass_css(show_rail=False)
+        st.warning("데이터를 불러오는 중 일시적인 오류가 발생했습니다. 페이지를 새로고침해 주세요.")
 
 
 if __name__ == "__main__":

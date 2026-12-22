@@ -1,337 +1,112 @@
-"""모바일 퍼스트 단일 뷰(Single-View) 네비게이션 및 벤토 KPI 셸 모듈.
+"""좌측 슬림 세로 아이콘 레일 네비게이션 및 단일 뷰(Single-View) 앱 셸 모듈.
 
-- st.tabs() 없이 3x2 세그먼트 버튼 그리드와 st.session_state["active_app_view"]로
-  선택된 단일 뷰 함수 1개만 렌더링한다.
-- 모바일과 PC 모두에서 2x2 벤토 KPI 카드 그리드(.bento-grid-2x2)를 유지한다.
+- 데스크톱에서는 좌측 60px 고정 글래스 세로 아이콘 레일, 모바일에서는 하단 고정 미니 독으로 동작한다.
+- 최상단에 오늘 일자 숫자 배지를 표시하고, 모든 메뉴 전환 아이콘은 단색 라인 SVG로만 렌더링한다.
+- 현재 활성 메뉴는 흰색 원형 솔리드 배경(#FFFFFF) + 다크 아이콘(#0F172A)으로 강조한다.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import html
+import logging
 from typing import Any, Callable
 
 import streamlit as st
 
+import ui_components as uic
+
+UI_THEME_VERSION = "glassmorphism_v3"
+logger = logging.getLogger(__name__)
+
+KST_TZ = timezone(timedelta(hours=9))
+
 # ---------------------------------------------------------------------------
-# 네비게이션 메뉴 정의 (3열 x 2행 = 6개 뷰)
+# 네비게이션 메뉴 정의 (이모지 사용 전면 금지 · 단색 라인 SVG 매핑)
 # ---------------------------------------------------------------------------
 
 NAV_ITEMS: list[dict[str, str]] = [
-    {"key": "home", "label": "🏠 홈 요약"},
-    {"key": "power", "label": "⚡ 파워 프로파일"},
-    {"key": "load", "label": "📈 체력 & 폼"},
-    {"key": "sim", "label": "🎯 W/kg 시뮬레이터"},
-    {"key": "zones", "label": "🔥 훈련 처방 & 존"},
-    {"key": "logs", "label": "🚴 라이딩 로그"},
+    {"key": "home", "label": "홈 대시보드"},
+    {"key": "analysis", "label": "파워·부하 분석"},
+    {"key": "zones", "label": "훈련 처방"},
+    {"key": "sim", "label": "W·kg 업힐 시뮬레이터"},
+    {"key": "logs", "label": "라이딩 로그"},
+    {"key": "sync", "label": "데이터 업로드·연동"},
 ]
 
-ADMIN_NAV_ITEM: dict[str, str] = {"key": "admin", "label": "🛡️ 회원 관리 (관리자)"}
-CSV_UPLOAD_NAV_ITEM: dict[str, str] = {"key": "csv_upload", "label": "📂 CSV 파일 업로드"}
+ADMIN_NAV_ITEM: dict[str, str] = {"key": "admin", "label": "관리자"}
+CSV_UPLOAD_NAV_ITEM: dict[str, str] = {"key": "csv_upload", "label": "데이터 업로드·연동"}
+
+# 구버전 세션 키('power', 'load', 'csv_upload') 자동 마이그레이션 매핑
+LEGACY_VIEW_KEY_MAP: dict[str, str] = {
+    "power": "analysis",
+    "load": "analysis",
+    "csv_upload": "sync",
+}
 
 TONE_STYLES: dict[str, tuple[str, str]] = {
-    "good": ("#22C55E", "rgba(34, 197, 94, 0.14)"),
-    "warn": ("#F59E0B", "rgba(245, 158, 11, 0.14)"),
-    "danger": ("#EF4444", "rgba(239, 68, 68, 0.16)"),
-    "info": ("#38BDF8", "rgba(56, 189, 248, 0.14)"),
+    "good": ("#4ADE80", "rgba(74, 222, 128, 0.14)"),
+    "warn": ("#FBBF24", "rgba(251, 191, 36, 0.14)"),
+    "danger": ("#FB7185", "rgba(251, 113, 133, 0.16)"),
+    "info": ("#818CF8", "rgba(129, 140, 248, 0.15)"),
     "neutral": ("#94A3B8", "rgba(148, 163, 184, 0.12)"),
 }
 
 
-# ---------------------------------------------------------------------------
-# 1. 전역 앱 셸 CSS 주입
-# ---------------------------------------------------------------------------
+def resolve_active_view_key(is_admin: bool = False) -> str:
+    """세션에 저장된 현재 뷰 키를 검증하고 구버전 키는 새 아이콘 레일 키로 안전 매핑한다."""
+    raw_key = str(st.session_state.get("active_app_view", "home") or "home").strip()
+    if raw_key in {"power", "load"}:
+        st.session_state["analysis_sub_tab"] = raw_key
+    mapped_key = LEGACY_VIEW_KEY_MAP.get(raw_key, raw_key)
 
-
-def inject_app_shell_css() -> None:
-    """컴팩트 레이아웃, 세그먼트 버튼(primary/secondary), 2x2 벤토 그리드 CSS를 주입한다."""
-    st.markdown(
-        """
-<style>
-/* 컴팩트 메인 컨테이너 여백 (Streamlit 상단 툴바와 겹치지 않도록 2.5rem 이상 확보) */
-.block-container {
-    padding-top: 3.25rem !important;
-    padding-bottom: 1.8rem !important;
-    padding-left: 1rem !important;
-    padding-right: 1rem !important;
-    max-width: 1120px !important;
-}
-
-/* 상단 컴팩트 라이더 프로필 헤더 바 (고정 높이·overflow 잘림 방지 + 자연스러운 줄바꿈) */
-.app-shell-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px 14px;
-    height: auto !important;
-    min-height: auto !important;
-    overflow: visible !important;
-    padding: 14px 16px;
-    margin-top: 4px;
-    margin-bottom: 12px;
-    border-radius: 14px;
-    background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
-    border: 1px solid #334155;
-    color: #F8FAFC;
-    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.22);
-}
-.app-shell-title {
-    font-size: 1.05rem;
-    font-weight: 800;
-    line-height: 1.35;
-    letter-spacing: -0.02em;
-    color: #F8FAFC;
-    min-width: 0;
-    max-width: 100%;
-    word-break: keep-all;
-    overflow-wrap: anywhere;
-}
-.app-shell-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 8px;
-    align-items: center;
-    min-width: 0;
-    max-width: 100%;
-    overflow: visible !important;
-}
-.app-shell-pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 3px 10px;
-    border-radius: 999px;
-    font-size: 0.78rem;
-    font-weight: 600;
-    line-height: 1.35;
-    white-space: nowrap;
-    background: rgba(56, 189, 248, 0.14);
-    border: 1px solid rgba(56, 189, 248, 0.35);
-    color: #E0F2FE;
-}
-.app-shell-pill-admin {
-    background: rgba(245, 158, 11, 0.18);
-    border: 1px solid rgba(251, 191, 36, 0.55);
-    color: #FEF3C7;
-}
-
-/* 세그먼트 네비게이션 버튼 (Primary: 활성 / Secondary: 비활성) */
-div[data-testid="stButton"] > button[kind="primary"],
-div[data-testid="stButton"] > button[data-testid="stBaseButton-primary"] {
-    background: linear-gradient(135deg, #2563EB 0%, #0EA5E9 100%) !important;
-    color: #FFFFFF !important;
-    border: 1px solid rgba(125, 211, 252, 0.85) !important;
-    border-radius: 12px !important;
-    font-weight: 700 !important;
-    font-size: 0.88rem !important;
-    padding: 0.55rem 0.5rem !important;
-    min-height: 2.7rem !important;
-    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.5), 0 4px 14px rgba(14, 165, 233, 0.38) !important;
-    transition: all 0.16s ease !important;
-}
-div[data-testid="stButton"] > button[kind="secondary"],
-div[data-testid="stButton"] > button[data-testid="stBaseButton-secondary"] {
-    background: #1E293B !important;
-    color: #E2E8F0 !important;
-    border: 1px solid #334155 !important;
-    border-radius: 12px !important;
-    font-weight: 600 !important;
-    font-size: 0.86rem !important;
-    padding: 0.55rem 0.5rem !important;
-    min-height: 2.7rem !important;
-    box-shadow: none !important;
-    transition: all 0.16s ease !important;
-}
-div[data-testid="stButton"] > button[kind="secondary"]:hover,
-div[data-testid="stButton"] > button[data-testid="stBaseButton-secondary"]:hover {
-    background: #273449 !important;
-    border-color: #38BDF8 !important;
-    color: #FFFFFF !important;
-}
-
-/* CSV 파일 업로더(st.file_uploader) 드롭존 및 내부 버튼을 메뉴 버튼 UI와 통일 */
-section[data-testid="stFileUploaderDropzone"] {
-    background: #0F172A !important;
-    border: 1px dashed #334155 !important;
-    border-radius: 12px !important;
-    padding: 0.75rem 0.9rem !important;
-    color: #E2E8F0 !important;
-}
-section[data-testid="stFileUploaderDropzone"]:hover {
-    border-color: #38BDF8 !important;
-}
-section[data-testid="stFileUploaderDropzone"] small,
-section[data-testid="stFileUploaderDropzone"] span {
-    color: #94A3B8 !important;
-}
-section[data-testid="stFileUploaderDropzone"] button {
-    background: #1E293B !important;
-    color: #E2E8F0 !important;
-    border: 1px solid #334155 !important;
-    border-radius: 10px !important;
-    font-weight: 600 !important;
-    font-size: 0.84rem !important;
-    padding: 0.42rem 0.85rem !important;
-    transition: all 0.16s ease !important;
-}
-section[data-testid="stFileUploaderDropzone"] button:hover {
-    background: #273449 !important;
-    border-color: #38BDF8 !important;
-    color: #FFFFFF !important;
-}
-
-/* 2x2 바둑판 벤토 KPI 카드 그리드 (모바일·PC 공통 2열 유지) */
-.bento-grid-2x2 {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-    margin: 8px 0 14px 0;
-}
-.bento-card {
-    position: relative;
-    padding: 14px 14px 12px 14px;
-    border-radius: 14px;
-    background: linear-gradient(180deg, #1E293B 0%, #0F172A 100%);
-    border: 1px solid #334155;
-    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
-    overflow: hidden;
-}
-.bento-card-accent {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 3px;
-}
-.bento-label {
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: #94A3B8;
-    margin-bottom: 4px;
-    letter-spacing: -0.01em;
-}
-.bento-value {
-    font-size: 1.45rem;
-    font-weight: 800;
-    color: #F8FAFC;
-    line-height: 1.2;
-    margin-bottom: 6px;
-    word-break: keep-all;
-}
-.bento-sub {
-    display: inline-block;
-    font-size: 0.74rem;
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 999px;
-    line-height: 1.35;
-}
-
-/* 모바일(좁은 화면)에서도 상단 여백 2.5rem 이상 유지 및 자연스러운 줄바꿈 */
-@media (max-width: 640px) {
-    .block-container {
-        padding-top: 3.0rem !important;
-        padding-left: 0.65rem !important;
-        padding-right: 0.65rem !important;
-    }
-    .app-shell-header {
-        padding: 12px 13px;
-        gap: 8px 10px;
-    }
-    .bento-value {
-        font-size: 1.22rem;
-    }
-    .bento-card {
-        padding: 11px 11px 10px 11px;
-    }
-}
-</style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-# ---------------------------------------------------------------------------
-# 2. 3x2 세그먼트 네비게이션 버튼 그리드
-# ---------------------------------------------------------------------------
-
-
-def _render_single_nav_button(item: dict[str, str], current_view: str) -> None:
-    """단일 네비게이션 메뉴 버튼을 렌더링하고 클릭 시 활성 뷰를 전환한다."""
-    key = item["key"]
-    is_active = current_view == key
-    if st.button(
-        item["label"],
-        key=f"nav_btn_{key}",
-        type="primary" if is_active else "secondary",
-        width="stretch",
-    ):
-        st.session_state["csv_panel_open"] = False
-        if not is_active:
-            st.session_state["active_app_view"] = key
-        st.rerun()
-
-
-def render_segmented_nav(
-    is_admin: bool = False,
-    between_sim_and_zones_renderer: Callable[[], None] | None = None,
-) -> str:
-    """메뉴 버튼들과 동일한 디자인의 CSV 업로드 토글 버튼 및 슬롯을 렌더링하고 활성 뷰 키를 반환한다."""
     valid_keys = {item["key"] for item in NAV_ITEMS}
     if is_admin:
         valid_keys.add(ADMIN_NAV_ITEM["key"])
-    if "active_app_view" not in st.session_state or str(st.session_state["active_app_view"]) not in valid_keys:
-        st.session_state["active_app_view"] = "home"
-    current_view = str(st.session_state["active_app_view"])
-    csv_panel_open = bool(st.session_state.get("csv_panel_open", False))
 
-    item_by_key = {item["key"]: item for item in NAV_ITEMS}
+    if mapped_key not in valid_keys:
+        mapped_key = "home"
+    st.session_state["active_app_view"] = mapped_key
+    return mapped_key
 
-    # 1행: 홈 요약 / 파워 프로파일 / 체력 & 폼
-    top_cols = st.columns(3, gap="small")
-    for idx, nav_key in enumerate(("home", "power", "load")):
-        with top_cols[idx]:
-            _render_single_nav_button(item_by_key[nav_key], current_view)
 
-    # 2행: '🎯 W/kg 시뮬레이터' + 다른 메뉴 버튼과 100% 동일한 UI의 '📂 CSV 파일 업로드' 토글 버튼
-    # (모바일에서는 세로 스택되어 '🎯 W/kg 시뮬레이터' 바로 아래에 '📂 CSV 파일 업로드' 버튼이 위치함)
-    mid_cols = st.columns(2, gap="small")
-    with mid_cols[0]:
-        _render_single_nav_button(item_by_key["sim"], current_view)
-    with mid_cols[1]:
-        if callable(between_sim_and_zones_renderer):
-            if st.button(
-                CSV_UPLOAD_NAV_ITEM["label"],
-                key=f"nav_btn_{CSV_UPLOAD_NAV_ITEM['key']}",
-                type="primary" if csv_panel_open else "secondary",
-                width="stretch",
-            ):
-                st.session_state["csv_panel_open"] = not csv_panel_open
-                st.rerun()
+def render_icon_rail_nav(is_admin: bool = False) -> str:
+    """좌측 슬림 세로 아이콘 레일(최상단 오늘 일자 배지 + 단색 라인 SVG 메뉴 버튼)을 렌더링한다."""
+    current_view = resolve_active_view_key(is_admin=is_admin)
+    now_kst = datetime.now(KST_TZ)
+    today_num = now_kst.day
+    today_title = now_kst.strftime("%Y-%m-%d")
 
-    # 토글이 열려 있을 때만 '📂 CSV 파일 업로드' 바로 아래, '🔥 훈련 처방 & 존' 바로 위에 패널 표시
-    if csv_panel_open and callable(between_sim_and_zones_renderer):
-        between_sim_and_zones_renderer()
-
-    # 3행: '🔥 훈련 처방 & 존' / '🚴 라이딩 로그'
-    bottom_cols = st.columns(2, gap="small")
-    for idx, nav_key in enumerate(("zones", "logs")):
-        with bottom_cols[idx]:
-            _render_single_nav_button(item_by_key[nav_key], current_view)
-
-    # 관리자 전용 회원 관리 메뉴 버튼 (일반 회원에게는 미노출)
+    items_to_render = list(NAV_ITEMS)
     if is_admin:
-        _render_single_nav_button(ADMIN_NAV_ITEM, current_view)
+        items_to_render.append(ADMIN_NAV_ITEM)
+
+    with st.container(key="rail_nav_shell"):
+        st.markdown(
+            f'<div class="rail-day-badge" title="{html.escape(today_title)}">'
+            '<span class="rail-day-slot"></span>'
+            f'<span class="rail-day-num">{today_num}</span>'
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        for item in items_to_render:
+            key = item["key"]
+            is_active = current_view == key
+            if st.button(
+                item["label"],
+                key=f"rail_btn_{key}",
+                type="primary" if is_active else "secondary",
+                help=item["label"],
+            ):
+                if not is_active:
+                    st.session_state["active_app_view"] = key
+                    st.rerun()
 
     return str(st.session_state.get("active_app_view", "home"))
 
 
-# ---------------------------------------------------------------------------
-# 3. 2x2 벤토 KPI 카드 그리드
-# ---------------------------------------------------------------------------
-
-
 def render_bento_kpi_2x2(cards: list[dict[str, Any]]) -> None:
-    """4개의 KPI 딕셔너리(label, value, sub, tone, accent)를 2x2 바둑판 그리드로 렌더링한다."""
+    """서브 뷰 등에서 재사용 가능한 2x2 글래스 KPI 카드 그리드를 렌더링한다."""
     if not cards:
         return
 
@@ -342,29 +117,26 @@ def render_bento_kpi_2x2(cards: list[dict[str, Any]]) -> None:
         sub = html.escape(str(card.get("sub", "")))
         tone = str(card.get("tone", "neutral")).lower()
         tone_fg, tone_bg = TONE_STYLES.get(tone, TONE_STYLES["neutral"])
-        accent = html.escape(str(card.get("accent") or tone_fg))
 
         sub_html = (
-            f"<div class='bento-sub' style='color:{tone_fg}; background:{tone_bg};'>{sub}</div>"
+            f"<span class='bc-pill' style='color:{tone_fg};background:{tone_bg};border:1px solid {tone_fg}44;'>{sub}</span>"
             if sub
             else ""
         )
         card_html_parts.append(
-            f"<div class='bento-card'>"
-            f"<div class='bento-card-accent' style='background:{accent};'></div>"
-            f"<div class='bento-label'>{label}</div>"
-            f"<div class='bento-value'>{value}</div>"
+            "<div class='glass-card' style='padding:18px 20px;'>"
+            f"<div style='font-size:0.80rem;color:#94A3B8;margin-bottom:6px;'>{label}</div>"
+            f"<div class='tabular-nums' style='font-size:1.55rem;font-weight:700;color:#F8FAFC;margin-bottom:8px;'>{value}</div>"
             f"{sub_html}"
-            f"</div>"
+            "</div>"
         )
 
-    grid_html = f"<div class='bento-grid-2x2'>{''.join(card_html_parts)}</div>"
+    grid_html = (
+        "<div style='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:8px 0 16px 0;'>"
+        f"{''.join(card_html_parts)}"
+        "</div>"
+    )
     st.markdown(grid_html, unsafe_allow_html=True)
-
-
-# ---------------------------------------------------------------------------
-# 4. 단일 뷰 앱 셸 오케스트레이터
-# ---------------------------------------------------------------------------
 
 
 def render_app_shell(
@@ -377,44 +149,35 @@ def render_app_shell(
     is_admin: bool = False,
     between_sim_and_zones_renderer: Callable[[], None] | None = None,
 ) -> str:
-    """상단 프로필 헤더 + 메뉴 버튼(중간 CSV 업로더 슬롯 포함)을 렌더링하고 선택된 단일 뷰 핸들러만 실행한다."""
-    inject_app_shell_css()
+    """글로벌 글래스모피즘 CSS와 좌측 슬림 아이콘 레일을 주입하고 선택된 단일 뷰를 실행한다."""
+    _ = (rider_name, ftp, weight_kg, target_weight_kg, bike_weight_kg, between_sim_and_zones_renderer)
 
-    safe_ftp = float(ftp) if ftp and float(ftp) > 0 else 225.0
-    safe_weight = float(weight_kg) if weight_kg and float(weight_kg) > 0 else 77.9
-    wpk = safe_ftp / safe_weight
-    safe_name = html.escape(str(rider_name or "라이더"))
+    active_key = resolve_active_view_key(is_admin=is_admin)
+    active_unit = str(st.session_state.get("home_unit_mode", "km") or "km")
+    active_env = str(st.session_state.get("home_workout_env", "indoor") or "indoor")
 
-    pills: list[str] = []
-    if is_admin:
-        pills.append("<span class='app-shell-pill app-shell-pill-admin'>👑 관리자</span>")
-    pills.append(f"<span class='app-shell-pill'>FTP {safe_ftp:.0f}W</span>")
-    pills.append(f"<span class='app-shell-pill'>{safe_weight:.1f}kg · {wpk:.2f} W/kg</span>")
-    if target_weight_kg and float(target_weight_kg) > 0:
-        pills.append(f"<span class='app-shell-pill'>목표 {float(target_weight_kg):.1f}kg</span>")
-    pills.append(f"<span class='app-shell-pill'>자전거 {float(bike_weight_kg):.1f}kg</span>")
+    nav_labels = {item["key"]: item["label"] for item in NAV_ITEMS}
+    nav_labels[ADMIN_NAV_ITEM["key"]] = ADMIN_NAV_ITEM["label"]
 
-    # 공백 들여쓰기 및 빈 줄에 의한 Markdown 코드 블록 오인 방지를 위해 단일 라인 HTML로 구성
-    header_html = (
-        "<div class='app-shell-header'>"
-        f"<div class='app-shell-title'>🚴 {safe_name}의 라이딩 분석 앱</div>"
-        f"<div class='app-shell-meta'>{''.join(pills)}</div>"
-        "</div>"
+    uic.inject_global_glass_css(
+        active_nav_key=active_key,
+        active_unit_mode=active_unit,
+        active_env_mode=active_env,
+        show_rail=True,
+        nav_labels=nav_labels,
     )
-    st.markdown(header_html, unsafe_allow_html=True)
 
-    active_key = render_segmented_nav(
-        is_admin=is_admin,
-        between_sim_and_zones_renderer=between_sim_and_zones_renderer,
-    )
+    active_key = render_icon_rail_nav(is_admin=is_admin)
     if active_key == ADMIN_NAV_ITEM["key"] and not is_admin:
         active_key = "home"
         st.session_state["active_app_view"] = "home"
 
-    st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
-
     handler = view_handlers.get(active_key) or view_handlers.get("home")
     if callable(handler):
-        handler()
+        try:
+            handler()
+        except Exception as exc:
+            logger.warning("View render failed (%s): %s", active_key, exc)
+            st.warning("화면을 불러오는 중 일시적인 오류가 발생했습니다. 잠시 후 새로고침해 주세요.")
 
     return active_key

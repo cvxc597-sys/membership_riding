@@ -24,6 +24,8 @@ import streamlit as st
 
 import analytics_engine as ae
 
+UI_THEME_VERSION = "glassmorphism_v3"
+
 if not hasattr(ae, "estimate_single_activity_tss") or not hasattr(ae, "estimate_if_and_tss_arrays"):
     ae = importlib.reload(ae)
 
@@ -46,7 +48,7 @@ ACTIVITIES_SCHEMA_COLUMNS: list[str] = [
     "max_heartrate",
 ]
 
-CSV_EXPANDER_LABEL: str = "📂 라이딩 CSV 파일 업로드 (Garmin / Zwift / MyWhoosh)"
+CSV_EXPANDER_LABEL: str = "라이딩 CSV 파일 업로드 (Garmin / Zwift / MyWhoosh)"
 
 CSV_SOURCE_OPTIONS: list[str] = [
     "자동 감지",
@@ -1533,7 +1535,7 @@ def parse_and_prepare_csv_activities(
             dup_reason = "업로드 파일 내 중복"
 
         record["is_duplicate"] = bool(dup_reason)
-        record["status_label"] = f"⏭️ 스킵 ({dup_reason})" if dup_reason else "🆕 신규 반영"
+        record["status_label"] = f"스킵 ({dup_reason})" if dup_reason else "신규 반영"
 
         if record["is_duplicate"]:
             duplicate_count += 1
@@ -1747,19 +1749,23 @@ def render_csv_upload_panel(
     format_error_fn: Callable[[Exception], str] | None = None,
     expanded: bool = False,
 ) -> None:
-    """'📂 CSV 파일 업로드' 메뉴 버튼 클릭 시 열리는 업로드·미리보기·확정 저장 카드를 렌더링한다."""
+    """CSV 파일 업로드·미리보기·확정 저장 카드를 렌더링한다."""
     _ = expanded  # 하위 호환 인자 유지
     user_id = str(user.get("user_id", "")).strip()
     uploader_nonce = int(st.session_state.get("csv_uploader_nonce", 0))
+    show_close_btn = bool(st.session_state.get("csv_panel_open", False))
 
     with st.container(border=True):
-        h_col1, h_col2 = st.columns([3.4, 1.0])
-        with h_col1:
-            st.markdown("##### 📂 라이딩 CSV 파일 업로드 (Garmin · Zwift · MyWhoosh)")
-        with h_col2:
-            if st.button("닫기 ✕", key="csv_panel_close_btn", width="stretch"):
-                st.session_state["csv_panel_open"] = False
-                st.rerun()
+        if show_close_btn:
+            h_col1, h_col2 = st.columns([3.4, 1.0])
+            with h_col1:
+                st.markdown("##### 라이딩 CSV 파일 업로드 (Garmin · Zwift · MyWhoosh)")
+            with h_col2:
+                if st.button("닫기", key="csv_panel_close_btn", width="stretch"):
+                    st.session_state["csv_panel_open"] = False
+                    st.rerun()
+        else:
+            st.markdown("##### 라이딩 CSV 파일 업로드 (Garmin · Zwift · MyWhoosh)")
         st.caption(
             "**MyWhoosh**, **Zwift**, **Garmin** 활동 요약 CSV 또는 FIT→CSV 변환 파일을 업로드하면 "
             "현재 로그인한 본인 계정의 라이딩 기록으로 정규화·통합합니다. "
@@ -1830,7 +1836,7 @@ def render_csv_upload_panel(
             return
 
         if st.button(
-            f"✅ 현재 회원 기록에 반영 ({merged['new_count']}건 저장)",
+            f"현재 회원 기록에 반영 ({merged['new_count']}건 저장)",
             type="primary",
             width="stretch",
             key=f"csv_commit_save_btn_{uploader_nonce}",

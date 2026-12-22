@@ -15,6 +15,10 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+import ui_components as uic
+
+UI_THEME_VERSION = "glassmorphism_v3"
+
 # ---------------------------------------------------------------------------
 # 기본 폴백 및 사이클링 물리 상수
 # ---------------------------------------------------------------------------
@@ -232,8 +236,9 @@ def build_power_curve_figure(
             name=f"현재 커브 ({current_ftp:.0f}W · {current_weight:.1f}kg)",
             text=[f"{w:.0f}W" for w in cur_watts],
             textposition="bottom center",
-            line={"color": "#64748B", "width": 2.5, "dash": "dash"},
-            marker={"size": 8},
+            line={"color": "#94A3B8", "width": 2.4, "dash": "dash"},
+            marker={"size": 7, "color": "#94A3B8"},
+            textfont={"color": "#94A3B8"},
             customdata=np.column_stack([cur_wpk]),
             hovertemplate="<b>%{x}</b><br>현재 파워: %{y:.1f} W<br>현재 W/kg: %{customdata[0]:.2f} W/kg<extra></extra>",
         )
@@ -246,8 +251,9 @@ def build_power_curve_figure(
             name=f"목표 커브 ({target_ftp:.0f}W · {target_weight:.1f}kg)",
             text=[f"{w:.0f}W" for w in tgt_watts],
             textposition="top center",
-            line={"color": "#FC4C02", "width": 3},
-            marker={"size": 9},
+            line={"color": "#4ADE80", "width": 3},
+            marker={"size": 8, "color": "#4ADE80"},
+            textfont={"color": "#F8FAFC"},
             customdata=np.column_stack([tgt_wpk, delta_watts, delta_wpk]),
             hovertemplate=(
                 "<b>%{x}</b><br>목표 파워: %{y:.1f} W (%{customdata[1]:+.1f} W)"
@@ -257,12 +263,17 @@ def build_power_curve_figure(
     )
 
     fig.update_layout(
-        title="파워 지속 곡선 비교 (15초 · 1분 · 5분 · 20분 · 60분)",
+        title={"text": "파워 지속 곡선 비교 (15초 · 1분 · 5분 · 20분 · 60분)", "font": {"color": "#E2E8F0", "size": 15}},
         xaxis_title="지속 구간",
         yaxis_title="예상 최고 파워 (W)",
         hovermode="x unified",
-        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1},
-        margin={"l": 20, "r": 20, "t": 60, "b": 20},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(15, 23, 36, 0.35)",
+        font={"family": "Pretendard Variable, Pretendard, sans-serif", "color": "#CBD5E1"},
+        xaxis={"gridcolor": "rgba(255,255,255,0.07)", "zerolinecolor": "rgba(255,255,255,0.10)"},
+        yaxis={"gridcolor": "rgba(255,255,255,0.07)", "zerolinecolor": "rgba(255,255,255,0.10)"},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1, "font": {"color": "#CBD5E1"}},
+        margin={"l": 20, "r": 20, "t": 56, "b": 20},
         height=340,
     )
     return fig
@@ -279,7 +290,7 @@ def build_coggan_zone_comparison_df(
         ("Z1 액티브 리커버리", None, 0.55, "< 55%", "혈류 촉진 및 피로 해소"),
         ("Z2 유산소 지구력", 0.56, 0.75, "56 ~ 75%", "지방 연소·감량·유산소 베이스 구축"),
         ("Z3 템포", 0.76, 0.90, "76 ~ 90%", "근지구력 및 지속 페이스 강화"),
-        ("★ Sweet Spot", 0.88, 0.94, "88 ~ 94%", "최고 효율 FTP 향상 및 CTL 축적"),
+        ("Sweet Spot (SST)", 0.88, 0.94, "88 ~ 94%", "최고 효율 FTP 향상 및 CTL 축적"),
         ("Z4 젖산 역치 (FTP)", 0.91, 1.05, "91 ~ 105%", "역치 파워 직접 상승 및 업힐 지속력"),
         ("Z5 VO2max", 1.06, 1.20, "106 ~ 120%", "최대 산소 섭취량 및 3~8분 출력 강화"),
         ("Z6 무산소 용량", 1.21, 1.50, "121 ~ 150%", "급경사 어택·무산소 젖산 내성"),
@@ -329,21 +340,21 @@ def build_dynamic_training_prescriptions(target_ftp: float) -> list[dict[str, st
 
     return [
         {
-            "title": "🟢 Z2 유산소 & 상한 가이드 (56~75% FTP)",
+            "title": "[Z2] 유산소 & 상한 가이드 (56~75% FTP)",
             "range": f"{z2_lo} ~ {z2_hi} W (상한선 {z2_hi} W)",
             "protocol": f"주 2~3회 60~90분 + 격주 2.5~3시간 롱라이드 ({z2_hi}W 이하 철저 유지)",
             "note": "체중 감량과 유산소 미토콘드리아 발달을 동시에 노리는 핵심 베이스 훈련입니다.",
         },
         {
-            "title": "🟡 2×20분 역치 & 스위트스팟 (88~94% / 95~102% FTP)",
+            "title": "[SST/Z4] 2x20분 역치 & 스위트스팟 (88~94% / 95~102% FTP)",
             "range": f"스위트스팟 {ss_lo}~{ss_hi} W · 역치 {thr_lo}~{thr_hi} W",
-            "protocol": f"스위트스팟 3×15분({ss_lo}~{ss_hi}W) 또는 역치 2×20분({thr_lo}~{thr_hi}W, 휴식 8분)",
+            "protocol": f"스위트스팟 3x15분({ss_lo}~{ss_hi}W) 또는 역치 2x20분({thr_lo}~{thr_hi}W, 휴식 8분)",
             "note": "남산·북악 등 지속 업힐에서 목표 파워를 끝까지 밀어붙이는 역치 지구력을 키웁니다.",
         },
         {
-            "title": "🔴 30/30 고강도 VO2max 인터벌 (118~125% FTP)",
+            "title": "[Z5] 30/30 고강도 VO2max 인터벌 (118~125% FTP)",
             "range": f"온 {vo2_lo}~{vo2_hi} W / 오프 {rec_w} W",
-            "protocol": f"30초 {vo2_lo}~{vo2_hi}W / 30초 {rec_w}W × 12회 (2~3세트, 세트 간 5분 회복)",
+            "protocol": f"30초 {vo2_lo}~{vo2_hi}W / 30초 {rec_w}W x 12회 (2~3세트, 세트 간 5분 회복)",
             "note": "최대 산소 섭취량을 자극해 목표 FTP로 올라가는 상단 출력 천장을 확장합니다.",
         },
     ]
@@ -401,18 +412,22 @@ def render_wkg_simulator(
     if "sim_target_ftp" not in st.session_state:
         st.session_state["sim_target_ftp"] = int(round(max(80.0, min(450.0, safe_cur_ftp))))
 
-    st.subheader("🎯 가상 W/kg & 남산·북악 업힐 시뮬레이터")
-    st.caption(
-        f"현재 기준 프로필: **FTP {safe_cur_ftp:.0f} W** · **체중 {safe_cur_weight:.1f} kg** "
-        f"(**{safe_cur_ftp / safe_cur_weight:.2f} W/kg**) · 자전거 중량 **{safe_bike_weight:.1f} kg** "
-        "(물리 방정식: 중력 + 구름저항 Crr=0.004 + 공기저항 CdA=0.32, 뉴턴-랩슨 해법)"
+    uic.render_subpage_glass_header(
+        title="가상 W/kg & 남산·북악 업힐 시뮬레이터",
+        subtitle=(
+            f"기준 프로필 FTP {safe_cur_ftp:.0f}W · 체중 {safe_cur_weight:.1f}kg "
+            f"({safe_cur_ftp / safe_cur_weight:.2f} W/kg) · 자전거 {safe_bike_weight:.1f}kg "
+            "· 뉴턴-랩슨 물리 방정식(Crr 0.004, CdA 0.32)"
+        ),
+        badge_text=get_coggan_category(safe_cur_ftp / safe_cur_weight),
+        icon_name="sim",
     )
 
     # -----------------------------------------------------------------------
     # 1. 목표 W/kg 원클릭 프리셋 버튼 & 인터랙티브 슬라이더
     # -----------------------------------------------------------------------
     with st.container(border=True):
-        st.markdown("##### ⚡ 목표 W/kg 원클릭 프리셋 (현재 선택된 목표 체중 기준 필요 FTP 자동 역산)")
+        st.markdown("##### 목표 W/kg 원클릭 프리셋 (현재 선택된 목표 체중 기준 필요 FTP 자동 역산)")
         preset_cols = st.columns([1, 1, 1, 1, 1.1])
         for idx, preset_val in enumerate(WPK_PRESETS):
             with preset_cols[idx]:
@@ -425,7 +440,7 @@ def render_wkg_simulator(
                 )
         with preset_cols[4]:
             st.button(
-                "🔄 기본값 복원",
+                "기본값 복원",
                 key="btn_reset_wkg_simulator",
                 width="stretch",
                 on_click=_reset_simulator_to_profile,
@@ -496,15 +511,15 @@ def render_wkg_simulator(
     )
 
     if cur_category != tgt_category:
-        st.success(f"🏅 **Coggan 라이더 등급 변화**: `{cur_category}` → **`{tgt_category}`** (목표 달성 시 등급 상승!)")
+        st.success(f"**Coggan 라이더 등급 변화**: `{cur_category}` → **`{tgt_category}`** (목표 달성 시 등급 상승)")
     else:
-        st.info(f"🏅 **Coggan 라이더 등급**: 현재 `{cur_category}` → 시뮬레이션 `{tgt_category}`")
+        st.info(f"**Coggan 라이더 등급**: 현재 `{cur_category}` → 시뮬레이션 `{tgt_category}`")
 
     # -----------------------------------------------------------------------
     # 3. 남산 & 북악 클라이밍 타임 예측기 (뉴턴-랩슨 물리 방정식)
     # -----------------------------------------------------------------------
-    st.divider()
-    st.subheader("⛰️ 남산 · 북악 클라이밍 타임 예측기 (물리 시뮬레이션)")
+    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+    st.markdown("#### 남산 · 북악 클라이밍 타임 예측기 (물리 시뮬레이션)")
 
     namsan = predict_climb_comparison(
         course_key="namsan",
@@ -527,7 +542,7 @@ def render_wkg_simulator(
     for col_ctx, res in zip(climb_cols, [namsan, bukak]):
         with col_ctx:
             with st.container(border=True):
-                st.markdown(f"#### 🏔️ {res['course_name']}")
+                st.markdown(f"#### {res['course_name']}")
                 st.caption(res["subtitle"])
                 c1, c2, c3 = st.columns(3)
                 c1.metric(
@@ -553,21 +568,21 @@ def render_wkg_simulator(
     # -----------------------------------------------------------------------
     # 4. Plotly 파워 지속 곡선 비교 차트
     # -----------------------------------------------------------------------
-    st.divider()
-    st.subheader("📈 파워 지속 곡선 비교 (현재 vs 목표 시뮬레이션)")
-    power_curve_fig = build_power_curve_figure(
-        current_ftp=safe_cur_ftp,
-        current_weight=safe_cur_weight,
-        target_ftp=target_ftp,
-        target_weight=target_weight,
-    )
-    st.plotly_chart(power_curve_fig, width="stretch")
+    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        power_curve_fig = build_power_curve_figure(
+            current_ftp=safe_cur_ftp,
+            current_weight=safe_cur_weight,
+            target_ftp=target_ftp,
+            target_weight=target_weight,
+        )
+        st.plotly_chart(power_curve_fig, width="stretch")
 
     # -----------------------------------------------------------------------
     # 5. 동적 훈련 처방 카드 & Coggan 7존 + Sweet Spot 비교표
     # -----------------------------------------------------------------------
-    st.divider()
-    st.subheader(f"🏋️ 목표 FTP ({target_ftp:.0f}W) 기준 동적 훈련 처방")
+    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+    st.markdown(f"#### 목표 FTP ({target_ftp:.0f}W) 기준 동적 훈련 처방")
     prescriptions = build_dynamic_training_prescriptions(target_ftp)
     rx_cols = st.columns(3)
     for col_ctx, item in zip(rx_cols, prescriptions):
@@ -578,7 +593,7 @@ def render_wkg_simulator(
                 st.markdown(f"- {_escape_markdown_tilde(item['protocol'])}")
                 st.caption(_escape_markdown_tilde(item["note"]))
 
-    st.subheader(f"📋 Coggan 7존 + Sweet Spot 비교표 (현재 {safe_cur_ftp:.0f}W vs 목표 {target_ftp:.0f}W)")
+    st.markdown(f"#### Coggan 7존 + Sweet Spot 비교표 (현재 {safe_cur_ftp:.0f}W vs 목표 {target_ftp:.0f}W)")
     zone_compare_df = build_coggan_zone_comparison_df(
         current_ftp=safe_cur_ftp,
         current_weight=safe_cur_weight,

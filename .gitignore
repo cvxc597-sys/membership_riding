@@ -1,7 +1,8 @@
-# Streamlit 민감 설정 파일 (절대 커밋 금지)
+# Streamlit 민감 설정 파일 (절대 커밋 금지 · 단 다크 테마 config.toml은 배포 포함)
 .streamlit/secrets.toml
 .streamlit/*.toml
 !.streamlit/secrets.toml.example
+!.streamlit/config.toml
 
 # GCP 서비스 계정 키 등 민감 JSON 파일
 *.json

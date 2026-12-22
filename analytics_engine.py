@@ -15,6 +15,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+UI_THEME_VERSION = "glassmorphism_v3"
+
 # ---------------------------------------------------------------------------
 # 기본 폴백 상수 및 표준 스포츠 사이언스 기준표
 # ---------------------------------------------------------------------------
@@ -151,6 +153,98 @@ def _parse_local_datetime(series: pd.Series) -> pd.Series:
     return parsed
 
 
+def _is_scalar_like(value: Any) -> bool:
+    """스칼라(숫자·문자열·0차원 ndarray) 입력 여부를 판별한다."""
+    if isinstance(value, np.ndarray):
+        return value.ndim == 0
+    return np.isscalar(value)
+
+
+def _to_clean_float_ndarray(values: Any, target_len: int | None = None, non_negative: bool = True) -> np.ndarray:
+    """빈 DataFrame/Series/0 길이/스칼라/결측치 입력을 안전한 1차원 float64 배열로 정규화한다."""
+    if values is None:
+        return np.zeros(target_len or 0, dtype=float)
+    if isinstance(values, pd.DataFrame):
+        if values.empty or values.shape[1] == 0:
+            return np.zeros(0, dtype=float)
+        values = values.iloc[:, 0]
+
+    if _is_scalar_like(values):
+        num = pd.to_numeric(pd.Series([values]), errors="coerce").to_numpy(dtype=float)
+        val = float(np.nan_to_num(num[0], nan=0.0, posinf=0.0, neginf=0.0))
+        if non_negative and val < 0.0:
+            val = 0.0
+        size = target_len if target_len is not None else 1
+        return np.full(size, val, dtype=float)
+
+    if hasattr(values, "__len__") and len(values) == 0:
+        return np.zeros(0, dtype=float)
+
+    ser = values if isinstance(values, pd.Series) else pd.Series(list(np.asarray(values).ravel()))
+    arr = pd.to_numeric(ser, errors="coerce").to_numpy(dtype=float)
+    arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+    if non_negative:
+        arr = np.maximum(arr, 0.0)
+    if target_len is not None and len(arr) != target_len:
+        if len(arr) == 1:
+            return np.full(target_len, float(arr[0]), dtype=float)
+        if len(arr) == 0:
+            return np.zeros(target_len, dtype=float)
+    return arr
+
+
+def compute_elev_per_km(elevation_m: Any, distance_km: Any) -> float | np.ndarray:
+    """거리(km) 대비 획득고도(m/km)를 단일 위치에서 0 나눗셈 없이 안전하게 계산한다.
+
+    - None, 빈 DataFrame, 0 길이 배열/Series 입력 시 빈 float 배열(또는 0.0) 반환
+    - 스칼라 입력 시 float 0.0 또는 안전한 나눗셈 스칼라 반환
+    - 배열 입력 시 np.divide(..., out=np.zeros_like(...), where=dist > 0) 반환
+    """
+    if elevation_m is None or distance_km is None:
+        if _is_scalar_like(elevation_m) and _is_scalar_like(distance_km):
+            return 0.0
+        return np.zeros(0, dtype=float)
+
+    if isinstance(elevation_m, pd.DataFrame) or isinstance(distance_km, pd.DataFrame):
+        if (isinstance(elevation_m, pd.DataFrame) and elevation_m.empty) or (
+            isinstance(distance_km, pd.DataFrame) and distance_km.empty
+        ):
+            return np.zeros(0, dtype=float)
+
+    if _is_scalar_like(elevation_m) and _is_scalar_like(distance_km):
+        e_num = pd.to_numeric(pd.Series([elevation_m]), errors="coerce").to_numpy(dtype=float)[0]
+        d_num = pd.to_numeric(pd.Series([distance_km]), errors="coerce").to_numpy(dtype=float)[0]
+        if not np.isfinite(e_num) or not np.isfinite(d_num) or d_num <= 0.0:
+            return 0.0
+        e_arr = np.asarray(max(float(e_num), 0.0), dtype=float)
+        d_arr = np.asarray(float(d_num), dtype=float)
+        out_scalar = np.zeros_like(d_arr, dtype=float)
+        np.divide(e_arr, d_arr, out=out_scalar, where=(d_arr > 0.0))
+        return float(out_scalar)
+
+    if (hasattr(elevation_m, "__len__") and not _is_scalar_like(elevation_m) and len(elevation_m) == 0) or (
+        hasattr(distance_km, "__len__") and not _is_scalar_like(distance_km) and len(distance_km) == 0
+    ):
+        return np.zeros(0, dtype=float)
+
+    target_len: int | None = None
+    if hasattr(distance_km, "__len__") and not _is_scalar_like(distance_km):
+        target_len = len(distance_km)
+    elif hasattr(elevation_m, "__len__") and not _is_scalar_like(elevation_m):
+        target_len = len(elevation_m)
+
+    dist_arr = _to_clean_float_ndarray(distance_km, target_len=target_len, non_negative=True)
+    elev_arr = _to_clean_float_ndarray(elevation_m, target_len=len(dist_arr), non_negative=True)
+    if dist_arr.size == 0 or elev_arr.size == 0:
+        return np.zeros(0, dtype=float)
+
+    elev_b, dist_b = np.broadcast_arrays(elev_arr, dist_arr)
+    out = np.zeros_like(dist_b, dtype=float)
+    valid_mask = np.isfinite(dist_b) & (dist_b > 0.0) & np.isfinite(elev_b)
+    np.divide(elev_b, dist_b, out=out, where=valid_mask)
+    return out
+
+
 def estimate_if_and_tss_arrays(
     moving_time_s: np.ndarray | pd.Series,
     effective_watts: np.ndarray | pd.Series,
@@ -171,36 +265,43 @@ def estimate_if_and_tss_arrays(
     4. 파워·심박 모두 미보유 & moving_time_s > 0 이면 평균속도+경사도(또는 실내 기본 강도 0.65) 폴백
     """
     safe_ftp = _safe_positive_float(ftp_w, DEFAULT_FTP_W)
-    sec_arr = np.maximum(np.asarray(moving_time_s, dtype=float), 0.0)
+    if moving_time_s is None or (isinstance(moving_time_s, pd.DataFrame) and moving_time_s.empty):
+        return np.zeros(0, dtype=float), np.zeros(0, dtype=float)
+    if hasattr(moving_time_s, "__len__") and not _is_scalar_like(moving_time_s) and len(moving_time_s) == 0:
+        return np.zeros(0, dtype=float), np.zeros(0, dtype=float)
+
+    sec_arr = _to_clean_float_ndarray(moving_time_s, non_negative=True)
     n_rows = len(sec_arr)
     if n_rows == 0:
         return np.zeros(0, dtype=float), np.zeros(0, dtype=float)
 
     moving_h = sec_arr / 3600.0
-    eff_w = np.maximum(np.asarray(effective_watts, dtype=float), 0.0)
+    eff_w = _to_clean_float_ndarray(effective_watts, target_len=n_rows, non_negative=True)
     avg_hr = (
-        np.maximum(np.asarray(average_heartrate, dtype=float), 0.0)
+        _to_clean_float_ndarray(average_heartrate, target_len=n_rows, non_negative=True)
         if average_heartrate is not None
         else np.zeros(n_rows, dtype=float)
     )
     max_hr = (
-        np.maximum(np.asarray(max_heartrate, dtype=float), 0.0)
+        _to_clean_float_ndarray(max_heartrate, target_len=n_rows, non_negative=True)
         if max_heartrate is not None
         else np.zeros(n_rows, dtype=float)
     )
     dist_km = (
-        np.maximum(np.asarray(distance_m, dtype=float), 0.0) / 1000.0
+        _to_clean_float_ndarray(distance_m, target_len=n_rows, non_negative=True) / 1000.0
         if distance_m is not None
         else np.zeros(n_rows, dtype=float)
     )
     elev_m = (
-        np.maximum(np.asarray(elevation_gain_m, dtype=float), 0.0)
+        _to_clean_float_ndarray(elevation_gain_m, target_len=n_rows, non_negative=True)
         if elevation_gain_m is not None
         else np.zeros(n_rows, dtype=float)
     )
 
-    # 1) 파워 기반 표준 IF
-    power_if = np.where((eff_w > 0.0) & (safe_ftp > 0.0), eff_w / safe_ftp, 0.0)
+    # 1) 파워 기반 표준 IF (0 나눗셈 방지 np.divide 사용)
+    power_if = np.zeros_like(eff_w, dtype=float)
+    if safe_ftp > 0.0:
+        np.divide(eff_w, safe_ftp, out=power_if, where=(eff_w > 0.0))
 
     # 2) 심박 기반 폴백 IF (LTHR ≈ 0.88 * 유효 최대심박)
     est_hr_max = np.where(
@@ -209,11 +310,15 @@ def estimate_if_and_tss_arrays(
         np.maximum(185.0, avg_hr * 1.12),
     )
     lthr = np.maximum(est_hr_max * 0.88, 120.0)
-    hr_if = np.where(avg_hr > 0.0, np.clip(avg_hr / lthr, 0.45, 1.15), 0.0)
+    hr_ratio = np.zeros_like(avg_hr, dtype=float)
+    hr_valid = (avg_hr > 0.0) & (lthr > 0.0)
+    np.divide(avg_hr, lthr, out=hr_ratio, where=hr_valid)
+    hr_if = np.where(hr_valid, np.clip(hr_ratio, 0.45, 1.15), 0.0)
 
-    # 3) 이동시간 + 평균속도/경사도 기반 폴백 IF (거리 0인 실내 세션은 0.65 유산소 기본값)
-    speed_kmh = np.where(moving_h > 0.0, dist_km / moving_h, 0.0)
-    elev_per_km = np.where(dist_km > 0.0, elev_m / dist_km, 0.0)
+    # 3) 이동시간 + 평균속도/경사도 기반 폴백 IF (단일 통합 compute_elev_per_km 호출)
+    speed_kmh = np.zeros_like(dist_km, dtype=float)
+    np.divide(dist_km, moving_h, out=speed_kmh, where=(moving_h > 0.0))
+    elev_per_km = np.asarray(compute_elev_per_km(elev_m, dist_km), dtype=float)
     eq_flat_speed = speed_kmh + elev_per_km * 0.45
     speed_if = np.where(
         (moving_h > 0.0) & (dist_km > 0.0),
@@ -224,7 +329,7 @@ def estimate_if_and_tss_arrays(
     fallback_if = np.where(power_if > 0.0, power_if, np.where(hr_if > 0.0, hr_if, speed_if))
 
     if existing_if is not None:
-        ex_if = np.maximum(np.nan_to_num(np.asarray(existing_if, dtype=float), nan=0.0), 0.0)
+        ex_if = _to_clean_float_ndarray(existing_if, target_len=n_rows, non_negative=True)
         if_arr = np.where(ex_if > 0.0, ex_if, fallback_if)
     else:
         if_arr = fallback_if
@@ -232,12 +337,16 @@ def estimate_if_and_tss_arrays(
     computed_tss = np.where((if_arr > 0.0) & (moving_h > 0.0), moving_h * (if_arr**2) * 100.0, 0.0)
 
     if existing_tss is not None:
-        ex_tss = np.maximum(np.nan_to_num(np.asarray(existing_tss, dtype=float), nan=0.0), 0.0)
+        ex_tss = _to_clean_float_ndarray(existing_tss, target_len=n_rows, non_negative=True)
         tss_arr = np.where(ex_tss > 0.0, ex_tss, computed_tss)
         # 명시적 TSS만 있고 IF가 0인 경우 시간으로부터 IF 역산 보완
+        denom_tss = moving_h * 100.0
+        tss_ratio = np.zeros_like(moving_h, dtype=float)
+        inferred_mask = (ex_tss > 0.0) & (denom_tss > 0.0)
+        np.divide(ex_tss, denom_tss, out=tss_ratio, where=inferred_mask)
         inferred_if = np.where(
-            (ex_tss > 0.0) & (moving_h > 0.0),
-            np.clip(np.sqrt(ex_tss / np.maximum(moving_h * 100.0, 1e-6)), 0.35, 1.50),
+            inferred_mask,
+            np.clip(np.sqrt(tss_ratio), 0.35, 1.50),
             0.0,
         )
         if_arr = np.where(if_arr > 0.0, if_arr, inferred_if)
@@ -831,9 +940,12 @@ def analyze_weekly_volume_and_if(
     weekly["week_label"] = weekly["week_end"].dt.strftime("%Y-%m-%d")
 
     total_h_arr = weekly["hours"].to_numpy(dtype=float)
-    weekly["low_pct"] = np.round(np.where(total_h_arr > 0.0, (weekly["low_h"] / total_h_arr) * 100.0, 0.0), 1)
-    weekly["mid_pct"] = np.round(np.where(total_h_arr > 0.0, (weekly["mid_h"] / total_h_arr) * 100.0, 0.0), 1)
-    weekly["high_pct"] = np.round(np.where(total_h_arr > 0.0, (weekly["high_h"] / total_h_arr) * 100.0, 0.0), 1)
+    valid_total_h = np.isfinite(total_h_arr) & (total_h_arr > 0.0)
+    for src_col, pct_col in (("low_h", "low_pct"), ("mid_h", "mid_pct"), ("high_h", "high_pct")):
+        src_arr = weekly[src_col].to_numpy(dtype=float)
+        pct_out = np.zeros_like(total_h_arr, dtype=float)
+        np.divide(src_arr * 100.0, total_h_arr, out=pct_out, where=valid_total_h)
+        weekly[pct_col] = np.round(pct_out, 1)
 
     # 직전 4주 롤링 평균 (현재 주 제외한 이전 최대 4주) 대비 증감률(%)
     prev_4w_tss = weekly["weekly_tss"].shift(1).rolling(window=4, min_periods=1).mean()
@@ -841,18 +953,17 @@ def analyze_weekly_volume_and_if(
     prev_4w_dist = weekly["distance_km"].shift(1).rolling(window=4, min_periods=1).mean()
 
     weekly["prev_4w_tss_avg"] = np.round(prev_4w_tss.fillna(0.0), 1)
-    weekly["tss_vs_4w_pct"] = np.round(
-        np.where(prev_4w_tss > 0.0, ((weekly["weekly_tss"] - prev_4w_tss) / prev_4w_tss) * 100.0, np.nan),
-        1,
-    )
-    weekly["hours_vs_4w_pct"] = np.round(
-        np.where(prev_4w_hours > 0.0, ((weekly["hours"] - prev_4w_hours) / prev_4w_hours) * 100.0, np.nan),
-        1,
-    )
-    weekly["distance_vs_4w_pct"] = np.round(
-        np.where(prev_4w_dist > 0.0, ((weekly["distance_km"] - prev_4w_dist) / prev_4w_dist) * 100.0, np.nan),
-        1,
-    )
+    for cur_col, prev_ser, out_col in (
+        ("weekly_tss", prev_4w_tss, "tss_vs_4w_pct"),
+        ("hours", prev_4w_hours, "hours_vs_4w_pct"),
+        ("distance_km", prev_4w_dist, "distance_vs_4w_pct"),
+    ):
+        cur_arr = weekly[cur_col].to_numpy(dtype=float)
+        prev_arr = prev_ser.to_numpy(dtype=float)
+        pct_delta = np.full_like(prev_arr, np.nan, dtype=float)
+        valid_prev = np.isfinite(prev_arr) & (prev_arr > 0.0) & np.isfinite(cur_arr)
+        np.divide((cur_arr - prev_arr) * 100.0, prev_arr, out=pct_delta, where=valid_prev)
+        weekly[out_col] = np.round(pct_delta, 1)
 
     for col, digits in [
         ("weekly_tss", 1),
@@ -1022,7 +1133,7 @@ def get_coggan_zones(
         ("Z1 액티브 리커버리", None, 0.55, "< 55%", "혈류 촉진, 피로 물질 제거 및 적극적 회복"),
         ("Z2 유산소 지구력", 0.56, 0.75, "56 ~ 75%", "지방 산화 극대화, 미토콘드리아·모세혈관 발달, 베이스 구축"),
         ("Z3 템포", 0.76, 0.90, "76 ~ 90%", "근지구력 향상, 글리코겐 저장량 증가, 그룹 라이딩 페이스"),
-        ("★ Sweet Spot", 0.88, 0.94, "88 ~ 94%", "시간 대비 최고 효율로 FTP 상승 및 CTL 축적 (피로 최소화)"),
+        ("Sweet Spot (SST)", 0.88, 0.94, "88 ~ 94%", "시간 대비 최고 효율로 FTP 상승 및 CTL 축적 (피로 최소화)"),
         ("Z4 젖산 역치 (FTP)", 0.91, 1.05, "91 ~ 105%", "젖산 역치(LT) 및 지속 시간(TTE) 직접 향상, 장거리 업힐 페이스"),
         ("Z5 VO2max", 1.06, 1.20, "106 ~ 120%", "최대 산소 섭취량(VO2max) 향상, 3~8분 고강도 업힐 대응"),
         ("Z6 무산소 용량", 1.21, 1.50, "121 ~ 150%", "무산소 해당 능력 및 젖산 내성 강화, 1~2분 급경사 어택"),
