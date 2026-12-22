@@ -16,7 +16,7 @@ import streamlit as st
 
 import ui_components as uic
 
-UI_THEME_VERSION = "glassmorphism_v3"
+UI_THEME_VERSION = "glassmorphism_v4"
 logger = logging.getLogger(__name__)
 
 KST_TZ = timezone(timedelta(hours=9))

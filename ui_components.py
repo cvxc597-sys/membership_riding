@@ -16,7 +16,7 @@ from urllib.parse import quote
 import pandas as pd
 import streamlit as st
 
-UI_THEME_VERSION = "glassmorphism_v3"
+UI_THEME_VERSION = "glassmorphism_v4"
 KST_TZ = timezone(timedelta(hours=9))
 WEEKDAY_KR = ("월", "화", "수", "목", "금", "토", "일")
 
@@ -292,13 +292,21 @@ table, td, th, input[type="number"] {{
     font-variant-numeric: tabular-nums !important;
 }}
 
-/* Streamlit 1.67 기본 헤더, 툴바, 배포 버튼, 푸터, 메뉴, 기본 사이드바 크롬 완전 제거 */
+/* Streamlit 1.67 기본 헤더, 툴바, 배포 버튼, 내부 뷰어/관리 배지, 푸터, 메뉴, 기본 사이드바 크롬 제거 */
 header[data-testid="stHeader"],
 header[data-testid="stAppHeader"],
 div[data-testid="stAppHeader"],
 div[data-testid="stToolbar"],
 div[data-testid="stAppToolbar"],
 div[data-testid="stAppDeployButton"],
+.stDeployButton,
+button[data-testid="manage-app-button"],
+div[data-testid="manage-app-button"],
+a[class*="viewerBadge"],
+div[class*="viewerBadge"],
+span[class*="viewerBadge"],
+div[class*="_profileContainer"],
+div[class*="_profilePreview"],
 div[data-testid="stDecoration"],
 div[data-testid="stStatusWidget"],
 div[data-testid="stMainMenu"],
@@ -310,6 +318,7 @@ div[data-testid="stSidebarCollapseButton"],
 div[data-testid="collapsedControl"],
 div[data-testid="stSidebarCollapsedControl"] {{
     display: none !important;
+    visibility: hidden !important;
 }}
 
 /* 다크 산악 여명 배경 고정 레이어 + 라이트 테마 흰 배경 강제 투명화 */
@@ -551,14 +560,24 @@ div[data-testid="stButton"] > button {{
     border-radius: 12px !important;
     font-weight: 600 !important;
     font-size: 0.86rem !important;
-    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
     background: rgba(24, 34, 48, 0.78) !important;
     color: #E2E8F0 !important;
     transition: all 0.16s ease !important;
 }}
+div[data-testid="stButton"] > button div,
+div[data-testid="stButton"] > button p,
+div[data-testid="stButton"] > button span {{
+    color: #E2E8F0 !important;
+}}
 div[data-testid="stButton"] > button:hover {{
     background: rgba(38, 52, 72, 0.90) !important;
-    border-color: rgba(255, 255, 255, 0.24) !important;
+    border-color: rgba(255, 255, 255, 0.26) !important;
+    color: #FFFFFF !important;
+}}
+div[data-testid="stButton"] > button:hover div,
+div[data-testid="stButton"] > button:hover p,
+div[data-testid="stButton"] > button:hover span {{
     color: #FFFFFF !important;
 }}
 div[data-testid="stButton"] > button[kind="primary"],
@@ -599,10 +618,10 @@ div[data-testid="stLinkButton"] > a {{
     height: 35px !important;
     min-height: 35px !important;
     padding: 0 15px !important;
-    background: rgba(24, 34, 48, 0.74) !important;
+    background: rgba(24, 34, 48, 0.78) !important;
     backdrop-filter: blur(14px) !important;
-    border: 1px solid rgba(255, 255, 255, 0.13) !important;
-    color: #E2E8F0 !important;
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
+    color: #F1F5F9 !important;
     font-size: 0.80rem !important;
     font-weight: 600 !important;
     display: inline-flex !important;
@@ -611,25 +630,30 @@ div[data-testid="stLinkButton"] > a {{
     gap: 7px !important;
     white-space: nowrap !important;
 }}
+.st-key-btn_hero_refresh button div,
+.st-key-btn_hero_refresh button p,
+.st-key-btn_hero_refresh button span {{
+    color: #F1F5F9 !important;
+}}
 .st-key-btn_hero_refresh button::before {{
     content: "" !important;
     display: inline-block !important;
     width: 13px !important;
     height: 13px !important;
-    background-color: #CBD5E1 !important;
+    background-color: #E2E8F0 !important;
     -webkit-mask: {refresh_mask} no-repeat center / contain !important;
     mask: {refresh_mask} no-repeat center / contain !important;
     flex-shrink: 0 !important;
 }}
 .st-key-btn_hero_refresh button:hover {{
-    background: rgba(36, 50, 68, 0.88) !important;
-    border-color: rgba(255, 255, 255, 0.25) !important;
+    background: rgba(36, 50, 68, 0.90) !important;
+    border-color: rgba(255, 255, 255, 0.28) !important;
 }}
 
 .st-key-hero_unit_toggle {{
-    background: rgba(16, 24, 36, 0.76) !important;
+    background: rgba(18, 28, 42, 0.82) !important;
     backdrop-filter: blur(14px) !important;
-    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
     border-radius: 999px !important;
     padding: 3px !important;
 }}
@@ -638,23 +662,38 @@ div[data-testid="stLinkButton"] > a {{
     align-items: center !important;
     flex-wrap: nowrap !important;
 }}
+.st-key-hero_unit_toggle div[data-testid="stColumn"] {{
+    width: auto !important;
+    min-width: 0 !important;
+    flex: 1 1 0 !important;
+}}
 .st-key-hero_unit_toggle button {{
     border-radius: 999px !important;
-    height: 29px !important;
-    min-height: 29px !important;
+    height: 30px !important;
+    min-height: 30px !important;
     padding: 0 11px !important;
-    font-size: 0.77rem !important;
+    font-size: 0.78rem !important;
     font-weight: 600 !important;
     background: transparent !important;
     border: none !important;
-    color: #CBD5E1 !important;
+    color: #E2E8F0 !important;
     box-shadow: none !important;
     white-space: nowrap !important;
 }}
+.st-key-hero_unit_toggle button div,
 .st-key-hero_unit_toggle button p,
 .st-key-hero_unit_toggle button span {{
-    font-size: 0.77rem !important;
-    color: inherit !important;
+    font-size: 0.78rem !important;
+    font-weight: 600 !important;
+    color: #E2E8F0 !important;
+}}
+.st-key-hero_unit_toggle button:hover {{
+    background: rgba(255, 255, 255, 0.08) !important;
+}}
+.st-key-hero_unit_toggle button:hover div,
+.st-key-hero_unit_toggle button:hover p,
+.st-key-hero_unit_toggle button:hover span {{
+    color: #FFFFFF !important;
 }}
 .st-key-unit_btn_{active_unit_mode} button,
 .st-key-unit_btn_{active_unit_mode} button:hover {{
@@ -663,8 +702,12 @@ div[data-testid="stLinkButton"] > a {{
     font-weight: 700 !important;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24) !important;
 }}
+.st-key-unit_btn_{active_unit_mode} button div,
 .st-key-unit_btn_{active_unit_mode} button p,
-.st-key-unit_btn_{active_unit_mode} button span {{
+.st-key-unit_btn_{active_unit_mode} button span,
+.st-key-unit_btn_{active_unit_mode} button:hover div,
+.st-key-unit_btn_{active_unit_mode} button:hover p,
+.st-key-unit_btn_{active_unit_mode} button:hover span {{
     color: #0F172A !important;
     font-weight: 700 !important;
 }}
@@ -682,15 +725,25 @@ div[data-testid="stLinkButton"] > a {{
     padding: 0 16px !important;
     font-size: 0.82rem !important;
     font-weight: 600 !important;
-    background: rgba(255, 255, 255, 0.05) !important;
-    border: 1px solid rgba(255, 255, 255, 0.10) !important;
-    color: #94A3B8 !important;
+    background: rgba(255, 255, 255, 0.07) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    color: #E2E8F0 !important;
     box-shadow: none !important;
 }}
+.st-key-workout_env_toggle button div,
 .st-key-workout_env_toggle button p,
 .st-key-workout_env_toggle button span {{
     font-size: 0.82rem !important;
-    color: inherit !important;
+    font-weight: 600 !important;
+    color: #E2E8F0 !important;
+}}
+.st-key-workout_env_toggle button:hover {{
+    background: rgba(255, 255, 255, 0.13) !important;
+}}
+.st-key-workout_env_toggle button:hover div,
+.st-key-workout_env_toggle button:hover p,
+.st-key-workout_env_toggle button:hover span {{
+    color: #FFFFFF !important;
 }}
 .st-key-env_btn_{active_env_mode} button,
 .st-key-env_btn_{active_env_mode} button:hover {{
@@ -700,8 +753,12 @@ div[data-testid="stLinkButton"] > a {{
     font-weight: 700 !important;
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24) !important;
 }}
+.st-key-env_btn_{active_env_mode} button div,
 .st-key-env_btn_{active_env_mode} button p,
-.st-key-env_btn_{active_env_mode} button span {{
+.st-key-env_btn_{active_env_mode} button span,
+.st-key-env_btn_{active_env_mode} button:hover div,
+.st-key-env_btn_{active_env_mode} button:hover p,
+.st-key-env_btn_{active_env_mode} button:hover span {{
     color: #0F172A !important;
     font-weight: 700 !important;
 }}
@@ -1241,29 +1298,29 @@ button[data-baseweb="tab"][aria-selected="true"] {{
     color: #F8FAFC !important;
 }}
 
-/* 모바일 반응형: 좌측 레일을 하단 고정 글래스 미니 독으로 전환 */
+/* 모바일 반응형: 좌측 레일을 Manage app 배지 위쪽 안전 위치의 하단 글래스 미니 독으로 전환 */
 @media (max-width: 768px) {{
     div[data-testid="stMainBlockContainer"],
     .block-container {{
         padding-top: 1.0rem !important;
         padding-left: 0.9rem !important;
         padding-right: 0.9rem !important;
-        padding-bottom: 5.8rem !important;
+        padding-bottom: calc(8.8rem + env(safe-area-inset-bottom, 0px)) !important;
     }}
     .st-key-rail_nav_shell {{
         top: auto !important;
-        left: 10px !important;
-        right: 10px !important;
-        bottom: 10px !important;
+        left: 12px !important;
+        right: 12px !important;
+        bottom: calc(56px + env(safe-area-inset-bottom, 0px)) !important;
         width: auto !important;
-        height: 58px !important;
+        height: 54px !important;
         padding: 0 10px !important;
         flex-direction: row !important;
         justify-content: space-around !important;
         align-items: center !important;
         border-radius: 20px !important;
-        border: 1px solid rgba(255, 255, 255, 0.15) !important;
-        background: rgba(13, 20, 31, 0.88) !important;
+        border: 1px solid rgba(255, 255, 255, 0.16) !important;
+        background: rgba(13, 20, 31, 0.90) !important;
         box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55) !important;
     }}
     .st-key-rail_nav_shell > div {{
