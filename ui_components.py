@@ -16,7 +16,7 @@ from urllib.parse import quote
 import pandas as pd
 import streamlit as st
 
-UI_THEME_VERSION = "glassmorphism_v6"
+UI_THEME_VERSION = "glassmorphism_v7"
 KST_TZ = timezone(timedelta(hours=9))
 WEEKDAY_KR = ("월", "화", "수", "목", "금", "토", "일")
 
@@ -242,17 +242,14 @@ def inject_global_glass_css(
         )
 
     refresh_mask = get_svg_mask_data_uri("refresh")
-    rail_w_desktop = "56px" if show_rail else "0px"
-    rail_w_mobile = "50px" if show_rail else "0px"
     container_max_width = "1320px" if show_rail else "540px"
-    desktop_top_pad = "1.4rem" if show_rail else "4.2rem"
+    top_pad = "72px" if show_rail else "3.2rem"
 
     css = f"""
 <style>
 @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css');
 
 :root {{
-    --rail-width: {rail_w_desktop};
     --glass-bg: rgba(24, 34, 48, 0.72);
     --glass-bg-hover: rgba(30, 42, 58, 0.80);
     --glass-border: rgba(255, 255, 255, 0.10);
@@ -284,6 +281,24 @@ html, body, .stApp, [data-testid="stApp"], [class*="css"] {{
     color: var(--text-primary) !important;
 }}
 
+/* 한글 세로 쪼개짐(한 글자 단위 줄바꿈) 전역 방지 */
+.stApp p,
+.stApp span,
+.stApp div,
+.stApp label,
+.stApp h1,
+.stApp h2,
+.stApp h3,
+.stApp h4,
+.stApp h5,
+.stApp h6,
+.stApp li,
+.stApp summary,
+.stApp button {{
+    word-break: keep-all;
+    overflow-wrap: break-word;
+}}
+
 /* 스타일 전용 stHtml 컨테이너 여백 제거 */
 div[data-testid="stElementContainer"]:has(> div[data-testid="stHtml"] > style) {{
     display: none !important;
@@ -300,10 +315,23 @@ table, td, th, input[type="number"] {{
     font-variant-numeric: tabular-nums !important;
 }}
 
-/* Streamlit 1.67 기본 헤더, 툴바, 배포 버튼, 내부 뷰어/관리 배지, 푸터, 메뉴, 기본 사이드바 크롬 제거 */
+/* Streamlit 1.67 기본 상단 헤더 투명화·최소화 및 불필요 크롬 제거 */
 header[data-testid="stHeader"],
 header[data-testid="stAppHeader"],
-div[data-testid="stAppHeader"],
+div[data-testid="stAppHeader"] {{
+    background: transparent !important;
+    background-color: transparent !important;
+    height: 0 !important;
+    min-height: 0 !important;
+    max-height: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    pointer-events: none !important;
+    display: none !important;
+    visibility: hidden !important;
+}}
+
 div[data-testid="stToolbar"],
 div[data-testid="stAppToolbar"],
 div[data-testid="stAppDeployButton"],
@@ -378,50 +406,73 @@ pre {{
     overflow-x: auto !important;
 }}
 
-/* 메인 콘텐츠 영역 여백 (--rail-width 단일 변수 강제 동기화 + Manage app 최소 여백 64px) */
+/* Plotly 우측 상단 툴바 및 Vega 액션 메뉴가 차트 제목과 겹치지 않도록 숨김 */
+.js-plotly-plot .plotly .modebar,
+.modebar-container,
+div[data-testid="stVegaLiteChart"] details {{
+    display: none !important;
+}}
+
+/* 데스크톱 수평 폼 버튼 정렬 보조 스페이서 */
+.desktop-align-spacer {{
+    height: 28px;
+}}
+
+/* 메인 콘텐츠 영역: 좌측 레일 여백 완전 제거(전체 가로폭 사용) + 상단 바(72px) & 하단 Manage app(64px) 여백 확보 */
 div[data-testid="stMainBlockContainer"],
 .block-container {{
     width: 100% !important;
     max-width: {container_max_width} !important;
-    padding-top: {desktop_top_pad} !important;
+    margin: 0 auto !important;
+    padding-top: {top_pad} !important;
     padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
-    padding-left: calc(var(--rail-width) + 1.8rem) !important;
+    padding-left: 1.8rem !important;
     padding-right: 1.8rem !important;
     overflow-x: clip !important;
     box-sizing: border-box !important;
 }}
 
+/* 고정 상단 네비게이션 바가 빠져나간 문서 플로우 빈 래퍼 높이 제거 */
+div[data-testid="stLayoutWrapper"]:has(> .st-key-rail_nav_shell) {{
+    height: 0 !important;
+    min-height: 0 !important;
+    margin: -1rem 0 0 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+}}
+
 /* -----------------------------------------------------------------------
-   좌측 상시 고정 슬림 세로 아이콘 레일 (Left Fixed Navigation Rail · --rail-width 동기화)
+   최상단 고정 가로형 캡슐 네비게이션 바 (Top Fixed Capsule Navigation Bar)
    ----------------------------------------------------------------------- */
 .st-key-rail_nav_shell {{
     position: fixed !important;
-    left: 0 !important;
-    top: 0 !important;
-    right: auto !important;
+    top: 8px !important;
+    left: 12px !important;
+    right: 12px !important;
     bottom: auto !important;
-    height: 100vh !important;
-    height: 100dvh !important;
-    width: var(--rail-width) !important;
-    min-width: var(--rail-width) !important;
-    max-width: var(--rail-width) !important;
-    z-index: 999 !important;
-    background: rgba(12, 19, 29, 0.76) !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: 1280px !important;
+    margin: 0 auto !important;
+    height: 52px !important;
+    min-height: 52px !important;
+    max-height: 52px !important;
+    z-index: 1000 !important;
+    border-radius: 26px !important;
+    background: rgba(14, 22, 34, 0.82) !important;
     backdrop-filter: blur(20px) !important;
     -webkit-backdrop-filter: blur(20px) !important;
-    border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
-    border-top: none !important;
-    border-left: none !important;
-    border-bottom: none !important;
-    border-radius: 0 !important;
-    padding: 14px 0 24px 0 !important;
+    border: 1px solid rgba(255, 255, 255, 0.13) !important;
+    box-shadow: 0 10px 28px rgba(4, 9, 18, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+    padding: 0 12px !important;
     display: flex !important;
-    flex-direction: column !important;
+    flex-direction: row !important;
     align-items: center !important;
-    justify-content: flex-start !important;
-    gap: 11px !important;
-    overflow-y: auto !important;
-    overflow-x: hidden !important;
+    justify-content: space-between !important;
+    gap: 4px !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
     scrollbar-width: none !important;
     -ms-overflow-style: none !important;
 }}
@@ -431,51 +482,48 @@ div[data-testid="stMainBlockContainer"],
     height: 0 !important;
 }}
 
-.st-key-rail_nav_shell > div {{
-    display: flex !important;
-    flex-direction: column !important;
-    align-items: center !important;
-    justify-content: flex-start !important;
-    gap: 11px !important;
-    width: 100% !important;
-    flex-shrink: 0 !important;
-}}
-
+.st-key-rail_nav_shell > div,
 .st-key-rail_nav_shell [data-testid="stElementContainer"],
+.st-key-rail_nav_shell [data-testid="stMarkdownContainer"],
 .st-key-rail_nav_shell [data-testid="stButton"],
 .st-key-rail_nav_shell .stButton {{
     width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    flex: 0 0 auto !important;
     margin: 0 !important;
+    padding: 0 !important;
     display: flex !important;
+    flex-direction: row !important;
     justify-content: center !important;
     align-items: center !important;
-    flex-shrink: 0 !important;
 }}
 
-/* 최상단 오늘 일자 배지 */
+/* 좌측 오늘 일자 배지 (36x36 균형 크기) */
 .rail-day-badge {{
-    width: 34px;
+    width: 36px;
     height: 36px;
-    border-radius: 10px;
+    border-radius: 12px;
     background: #F8FAFC;
     color: #0F172A;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.30);
-    margin-bottom: 6px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+    margin: 0;
+    flex-shrink: 0;
     user-select: none;
 }}
 .rail-day-slot {{
-    width: 14px;
+    width: 13px;
     height: 2.5px;
     border-radius: 99px;
     background: #64748B;
     margin-bottom: 2px;
 }}
 .rail-day-num {{
-    font-size: 13.5px;
+    font-size: 13px;
     font-weight: 800;
     line-height: 1.05;
     letter-spacing: -0.03em;
@@ -483,13 +531,16 @@ div[data-testid="stMainBlockContainer"],
     font-variant-numeric: tabular-nums;
 }}
 
-/* 레일 아이콘 버튼 공통 */
+/* 상단 바 아이콘 버튼 공통 (38x38 · 인접 아이콘과 절대 겹치지 않는 원형 하이라이트) */
 .st-key-rail_nav_shell button {{
-    width: 40px !important;
-    height: 40px !important;
-    min-width: 40px !important;
-    min-height: 40px !important;
+    width: 38px !important;
+    height: 38px !important;
+    min-width: 38px !important;
+    min-height: 38px !important;
+    max-width: 38px !important;
+    max-height: 38px !important;
     padding: 0 !important;
+    margin: 0 !important;
     border-radius: 999px !important;
     background: transparent !important;
     border: 1px solid transparent !important;
@@ -498,6 +549,7 @@ div[data-testid="stMainBlockContainer"],
     align-items: center !important;
     justify-content: center !important;
     position: relative !important;
+    flex-shrink: 0 !important;
     transition: background 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease !important;
 }}
 .st-key-rail_nav_shell button > * {{
@@ -839,12 +891,14 @@ div[data-testid="stLinkButton"] > a {{
 .hero-header-wrap {{
     margin: 4px 0 18px 0;
 }}
+div[data-testid="stMarkdownContainer"] h1.hero-headline,
 .hero-headline {{
-    margin: 0 0 9px 0;
-    font-size: clamp(1.42rem, 2.35vw, 1.86rem);
-    line-height: 1.32;
-    letter-spacing: -0.025em;
-    word-break: keep-all;
+    margin: 0 0 9px 0 !important;
+    padding: 0 !important;
+    font-size: clamp(1.36rem, 2.3vw, 1.82rem) !important;
+    line-height: 1.34 !important;
+    letter-spacing: -0.025em !important;
+    word-break: keep-all !important;
 }}
 .hero-hl-strong {{
     color: #FFFFFF;
@@ -886,8 +940,10 @@ div[data-testid="stLinkButton"] > a {{
     font-weight: 700;
     color: #E2E8F0;
     letter-spacing: -0.01em;
-    min-width: 0;
-    overflow-wrap: anywhere;
+    min-width: 110px;
+    flex: 1 1 auto;
+    word-break: keep-all;
+    overflow-wrap: break-word;
 }}
 .bc-pill {{
     display: inline-flex;
@@ -1089,7 +1145,7 @@ div[data-testid="stLinkButton"] > a {{
 }}
 .rx-spec-row {{
     display: grid;
-    grid-template-columns: minmax(66px, 84px) minmax(0, 1fr);
+    grid-template-columns: 78px minmax(0, 1fr);
     align-items: baseline;
     gap: 8px;
     font-size: 0.81rem;
@@ -1097,15 +1153,17 @@ div[data-testid="stLinkButton"] > a {{
 }}
 .rx-spec-key {{
     color: #94A3B8;
-    min-width: 0;
+    min-width: 72px;
+    white-space: nowrap;
+    word-break: keep-all;
 }}
 .rx-spec-val {{
     color: #F8FAFC;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     min-width: 0;
-    overflow-wrap: anywhere;
     word-break: keep-all;
+    overflow-wrap: break-word;
 }}
 
 .rx-judge-list {{
@@ -1117,7 +1175,7 @@ div[data-testid="stLinkButton"] > a {{
 }}
 .rx-judge-row {{
     display: grid;
-    grid-template-columns: minmax(0, 1.2fr) auto auto;
+    grid-template-columns: minmax(108px, 1.2fr) minmax(0, 1fr) auto;
     align-items: center;
     gap: 6px 8px;
     font-size: 0.79rem;
@@ -1127,16 +1185,17 @@ div[data-testid="stLinkButton"] > a {{
 }}
 .rx-judge-name {{
     color: #CBD5E1;
-    min-width: 0;
-    overflow-wrap: anywhere;
+    min-width: 100px;
     word-break: keep-all;
+    overflow-wrap: break-word;
 }}
 .rx-judge-metric {{
     color: #F8FAFC;
     text-align: right;
     font-variant-numeric: tabular-nums;
     min-width: 0;
-    white-space: nowrap;
+    word-break: keep-all;
+    overflow-wrap: break-word;
 }}
 .rx-judge-range {{
     color: #64748B;
@@ -1233,23 +1292,27 @@ details.rx-details[open] > summary svg {{
     min-width: 0;
 }}
 .bc-kv-row {{
-    display: grid;
-    grid-template-columns: minmax(0, 1.25fr) auto;
+    display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 6px 8px;
+    justify-content: space-between;
+    gap: 4px 10px;
     font-size: 0.81rem;
     min-width: 0;
 }}
 .bc-kv-key {{
     color: #94A3B8;
-    min-width: 0;
-    overflow-wrap: anywhere;
+    flex: 1 1 145px;
+    min-width: 130px;
     word-break: keep-all;
+    overflow-wrap: break-word;
 }}
 .bc-kv-val {{
     color: #E2E8F0;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    flex: 0 0 auto;
+    margin-left: auto;
     text-align: right;
     white-space: nowrap;
 }}
@@ -1299,8 +1362,8 @@ details.rx-details[open] > summary svg {{
     font-size: 0.77rem;
     color: #94A3B8;
     margin-bottom: 6px;
-    overflow-wrap: anywhere;
     word-break: keep-all;
+    overflow-wrap: break-word;
 }}
 .bc-source-line {{
     display: flex;
@@ -1345,13 +1408,14 @@ details.rx-details[open] > summary svg {{
 }}
 .subpage-title-wrap {{
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 12px;
     min-width: 0;
-    flex: 1 1 180px;
+    flex: 1 1 220px;
 }}
 .subpage-title-wrap > div:last-child {{
     min-width: 0;
+    flex: 1 1 auto;
 }}
 .subpage-icon-box {{
     width: 38px;
@@ -1364,22 +1428,62 @@ details.rx-details[open] > summary svg {{
     justify-content: center;
     color: #F8FAFC;
     flex-shrink: 0;
+    margin-top: 1px;
 }}
+div[data-testid="stMarkdownContainer"] h2.subpage-title,
 .subpage-title {{
-    font-size: 1.18rem;
-    font-weight: 700;
-    color: #F8FAFC;
-    margin: 0;
-    letter-spacing: -0.02em;
-    overflow-wrap: anywhere;
-    word-break: keep-all;
+    font-size: 1.15rem !important;
+    font-weight: 700 !important;
+    line-height: 1.32 !important;
+    color: #F8FAFC !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    letter-spacing: -0.02em !important;
+    word-break: keep-all !important;
+    overflow-wrap: break-word !important;
 }}
+div[data-testid="stMarkdownContainer"] p.subpage-sub,
 .subpage-sub {{
-    font-size: 0.80rem;
-    color: #94A3B8;
-    margin: 2px 0 0 0;
-    overflow-wrap: anywhere;
-    word-break: keep-all;
+    font-size: 0.80rem !important;
+    line-height: 1.42 !important;
+    color: #94A3B8 !important;
+    margin: 3px 0 0 0 !important;
+    padding: 0 !important;
+    word-break: keep-all !important;
+    overflow-wrap: break-word !important;
+}}
+
+/* 4열 미니 요약 KPI 카드 그리드 & stMetric 숫자 잘림('3.', '2.', '6.', '2.') 원천 차단 */
+.bento-kpi-4grid {{
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin: 8px 0 16px 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+}}
+
+.st-key-sim_kpi_4col div[data-testid="stHorizontalBlock"],
+.st-key-load_kpi_4col div[data-testid="stHorizontalBlock"],
+.st-key-logs_kpi_4col div[data-testid="stHorizontalBlock"],
+.st-key-csv_kpi_4col div[data-testid="stHorizontalBlock"],
+.st-key-power_peaks_4col div[data-testid="stHorizontalBlock"] {{
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 12px !important;
+    align-items: stretch !important;
+    width: 100% !important;
+}}
+.st-key-sim_kpi_4col div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+.st-key-load_kpi_4col div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+.st-key-logs_kpi_4col div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+.st-key-csv_kpi_4col div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+.st-key-power_peaks_4col div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    flex: unset !important;
 }}
 
 div[data-testid="stMetric"] {{
@@ -1388,14 +1492,120 @@ div[data-testid="stMetric"] {{
     -webkit-backdrop-filter: blur(16px) !important;
     border: 1px solid rgba(255, 255, 255, 0.10) !important;
     border-radius: 16px !important;
-    padding: 15px 18px !important;
+    padding: 14px 16px !important;
+    height: 100% !important;
+    min-width: 0 !important;
 }}
+div[data-testid="stMetricLabel"],
+div[data-testid="stMetricLabel"] > div,
 div[data-testid="stMetricLabel"] p {{
     color: #94A3B8 !important;
     font-size: 0.80rem !important;
+    line-height: 1.35 !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    word-break: keep-all !important;
+    overflow-wrap: break-word !important;
 }}
-div[data-testid="stMetricValue"] {{
+div[data-testid="stMetricValue"],
+div[data-testid="stMetricValue"] > div {{
     color: #F8FAFC !important;
+    font-size: clamp(1.18rem, 2.0vw, 1.58rem) !important;
+    font-weight: 700 !important;
+    line-height: 1.25 !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    word-break: keep-all !important;
+    overflow-wrap: break-word !important;
+}}
+div[data-testid="stMetricDelta"],
+div[data-testid="stMetricDelta"] > div {{
+    font-size: 0.75rem !important;
+    line-height: 1.3 !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    word-break: keep-all !important;
+    overflow-wrap: break-word !important;
+}}
+
+/* 남산·북악 클라이밍 타임 예측기 내부 3칸 서브 박스 (빈 기둥 현상 원천 방지) */
+.climb-course-header {{
+    margin-bottom: 14px;
+}}
+div[data-testid="stMarkdownContainer"] h4.climb-course-title,
+.climb-course-title {{
+    margin: 0 0 4px 0 !important;
+    padding: 0 !important;
+    font-size: 1.08rem !important;
+    line-height: 1.3 !important;
+    font-weight: 700 !important;
+    color: #F8FAFC !important;
+    letter-spacing: -0.02em !important;
+    word-break: keep-all !important;
+}}
+.climb-course-sub {{
+    font-size: 0.78rem;
+    color: #94A3B8;
+    font-variant-numeric: tabular-nums;
+    word-break: keep-all;
+    overflow-wrap: break-word;
+}}
+.climb-sub-grid {{
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+}}
+.climb-sub-box {{
+    background: rgba(15, 23, 36, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 14px;
+    padding: 12px 13px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 4px;
+}}
+.climb-sub-label {{
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: #94A3B8;
+    line-height: 1.3;
+    word-break: keep-all;
+    overflow-wrap: break-word;
+}}
+.climb-sub-value {{
+    font-size: 1.18rem;
+    font-weight: 700;
+    color: #F8FAFC;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+    word-break: keep-all;
+}}
+.climb-sub-value.is-saved {{
+    color: #4ADE80;
+}}
+.climb-sub-value.is-slower {{
+    color: #FB7185;
+}}
+.climb-sub-delta {{
+    font-size: 0.74rem;
+    color: #CBD5E1;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+    word-break: keep-all;
+    overflow-wrap: break-word;
+}}
+.climb-sub-delta.is-saved {{
+    color: #4ADE80;
+}}
+.climb-sub-delta.is-slower {{
+    color: #FB7185;
 }}
 
 div[data-testid="stExpander"] {{
@@ -1454,52 +1664,154 @@ button[data-baseweb="tab"][aria-selected="true"] {{
     color: #F8FAFC !important;
 }}
 
-/* 태블릿·모바일 반응형: --rail-width 단일 변수 기반 본문 padding-left 강제 동기화 */
+/* -----------------------------------------------------------------------
+   모바일·태블릿 레이아웃 일괄 전환 (@media (max-width: 768px))
+   - 다단(2열/3열) 본문 카드 -> 1열 세로 스택 전환
+   - 4열 미니 요약 카드 -> 2열 x 2행 그리드 전환
+   - 세그먼트 알약 토글 -> 2열/3열 가로 유지
+   ----------------------------------------------------------------------- */
 @media (max-width: 768px) {{
     div[data-testid="stMainBlockContainer"],
     .block-container {{
-        padding-top: 1.0rem !important;
-        padding-left: calc(var(--rail-width) + 1.0rem) !important;
-        padding-right: 1.0rem !important;
+        padding-top: {top_pad} !important;
+        padding-left: 14px !important;
+        padding-right: 14px !important;
         padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+    }}
+    .desktop-align-spacer {{
+        display: none !important;
     }}
     .readiness-gauge-row {{
         grid-template-columns: minmax(0, 1fr);
     }}
+
+    /* 기본 다단 컬럼(2열 벤토, 남산·북악 2열, 필터·폼 등) -> 단일 컬럼 1열 스택 전환 */
+    div[data-testid="stHorizontalBlock"] {{
+        display: flex !important;
+        flex-direction: column !important;
+        flex-wrap: nowrap !important;
+        gap: 12px !important;
+        width: 100% !important;
+    }}
+    div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{
+        width: 100% !important;
+        min-width: 100% !important;
+        max-width: 100% !important;
+        flex: 1 1 100% !important;
+    }}
+
+    /* 상단 4열 미니 요약 카드 -> 모바일 2열 x 2행 그리드 전환 */
+    .bento-kpi-4grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+    }}
+    .st-key-sim_kpi_4col div[data-testid="stHorizontalBlock"],
+    .st-key-load_kpi_4col div[data-testid="stHorizontalBlock"],
+    .st-key-logs_kpi_4col div[data-testid="stHorizontalBlock"],
+    .st-key-csv_kpi_4col div[data-testid="stHorizontalBlock"],
+    .st-key-power_peaks_4col div[data-testid="stHorizontalBlock"] {{
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 10px !important;
+    }}
+    .st-key-sim_kpi_4col div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+    .st-key-load_kpi_4col div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+    .st-key-logs_kpi_4col div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+    .st-key-csv_kpi_4col div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+    .st-key-power_peaks_4col div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        flex: unset !important;
+    }}
+
+    /* 시뮬레이터 W/kg 5개 프리셋 버튼 -> 모바일 2열 그리드 + 5번째 리셋 버튼 전체 폭 */
+    .st-key-sim_preset_grid div[data-testid="stHorizontalBlock"] {{
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
+    }}
+    .st-key-sim_preset_grid div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        flex: unset !important;
+    }}
+    .st-key-sim_preset_grid div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(5) {{
+        grid-column: 1 / -1 !important;
+    }}
+
+    /* 알약형 세그먼트 토글(단위 3열 / 실내·야외 2열 / 분석 서브탭 2열) 가로 그리드 유지 */
+    .st-key-hero_unit_toggle div[data-testid="stHorizontalBlock"] {{
+        display: grid !important;
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        gap: 3px !important;
+    }}
+    .st-key-workout_env_toggle div[data-testid="stHorizontalBlock"],
+    .st-key-analysis_sub_toggle div[data-testid="stHorizontalBlock"] {{
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
+    }}
+    .st-key-hero_unit_toggle div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+    .st-key-workout_env_toggle div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+    .st-key-analysis_sub_toggle div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        flex: unset !important;
+    }}
+
+    div[data-testid="stMetric"] {{
+        padding: 12px 13px !important;
+    }}
+    div[data-testid="stMetricValue"],
+    div[data-testid="stMetricValue"] > div {{
+        font-size: clamp(1.06rem, 4.1vw, 1.32rem) !important;
+    }}
 }}
 
-/* 소형 모바일(480px 이하): --rail-width 축소 동기화 + 카드·토글·판정표·SVG 클램핑 최적화 */
-@media (max-width: 480px) {{
-    :root {{
-        --rail-width: {rail_w_mobile};
+/* 소형 모바일(520px 이하): 상단 캡슐 바 아이템(36px) 및 남산·북악 3칸 서브 박스(2+1단) 최적화 */
+@media (max-width: 520px) {{
+    .climb-sub-grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
     }}
+    .climb-sub-box:nth-child(3) {{
+        grid-column: 1 / -1;
+    }}
+}}
+
+@media (max-width: 480px) {{
     div[data-testid="stMainBlockContainer"],
     .block-container {{
-        padding-top: 0.85rem !important;
-        padding-left: calc(var(--rail-width) + 10px) !important;
-        padding-right: 10px !important;
+        padding-top: {top_pad} !important;
+        padding-left: 12px !important;
+        padding-right: 12px !important;
         padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
     }}
     .st-key-rail_nav_shell {{
-        padding: 12px 0 20px 0 !important;
-        gap: 9px !important;
-    }}
-    .st-key-rail_nav_shell > div {{
-        gap: 9px !important;
+        top: 8px !important;
+        left: 10px !important;
+        right: 10px !important;
+        padding: 0 8px !important;
+        gap: 3px !important;
     }}
     .rail-day-badge {{
-        width: 30px;
-        height: 32px;
-        margin-bottom: 4px;
+        width: 35px;
+        height: 35px;
+        border-radius: 11px;
     }}
     .rail-day-num {{
-        font-size: 12px;
+        font-size: 12.5px;
     }}
     .st-key-rail_nav_shell button {{
         width: 36px !important;
         height: 36px !important;
         min-width: 36px !important;
         min-height: 36px !important;
+        max-width: 36px !important;
+        max-height: 36px !important;
     }}
     .st-key-workout_env_toggle,
     .st-key-analysis_sub_toggle {{
@@ -1509,19 +1821,20 @@ button[data-baseweb="tab"][aria-selected="true"] {{
     .st-key-hero_unit_toggle button div,
     .st-key-hero_unit_toggle button p,
     .st-key-hero_unit_toggle button span {{
-        font-size: 0.73rem !important;
+        font-size: 0.75rem !important;
         padding: 0 4px !important;
     }}
     .hero-meta-date {{
-        font-size: 0.75rem;
+        font-size: 0.77rem;
     }}
+    div[data-testid="stMarkdownContainer"] h1.hero-headline,
     .hero-headline {{
-        font-size: 1.15rem !important;
-        line-height: 1.34 !important;
+        font-size: 1.20rem !important;
+        line-height: 1.36 !important;
     }}
     .hero-inline-summary {{
-        font-size: 0.76rem;
-        gap: 4px 6px;
+        font-size: 0.78rem;
+        gap: 4px 7px;
     }}
     .st-key-bento_card_1,
     .st-key-bento_card_2,
@@ -1530,41 +1843,46 @@ button[data-baseweb="tab"][aria-selected="true"] {{
     .glass-card,
     div[data-testid="stForm"],
     div[data-testid="stVerticalBlockBorderWrapper"] {{
-        padding: 15px 14px !important;
+        padding: 16px 15px !important;
         border-radius: 16px !important;
     }}
     .donut-svg {{
-        max-width: 146px;
+        max-width: 148px;
     }}
     .bc-hero-num {{
-        font-size: 1.98rem;
+        font-size: 2.05rem;
     }}
     .rx-workout-title {{
-        font-size: 1.05rem;
+        font-size: 1.08rem;
     }}
     .recent-col-val {{
-        font-size: 1.04rem;
+        font-size: 1.06rem;
     }}
     .rx-judge-row {{
-        grid-template-columns: minmax(0, 1.15fr) auto auto;
-        font-size: 0.74rem;
+        grid-template-columns: minmax(102px, 1.15fr) minmax(0, 1fr) auto;
+        font-size: 0.76rem;
         gap: 4px 6px;
     }}
     .rx-judge-range {{
         display: block;
         margin-left: 0;
-        font-size: 0.67rem;
-        line-height: 1.2;
+        font-size: 0.68rem;
+        line-height: 1.25;
     }}
     .bc-kv-row {{
-        font-size: 0.76rem;
-        gap: 4px 6px;
+        font-size: 0.78rem;
+        gap: 4px 8px;
     }}
     .subpage-glass-header {{
-        padding: 14px 14px;
+        padding: 14px 15px;
     }}
+    div[data-testid="stMarkdownContainer"] h2.subpage-title,
     .subpage-title {{
-        font-size: 1.02rem;
+        font-size: 1.02rem !important;
+    }}
+    div[data-testid="stMarkdownContainer"] p.subpage-sub,
+    .subpage-sub {{
+        font-size: 0.76rem !important;
     }}
 }}
 </style>

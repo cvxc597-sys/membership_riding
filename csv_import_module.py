@@ -24,7 +24,7 @@ import streamlit as st
 
 import analytics_engine as ae
 
-UI_THEME_VERSION = "glassmorphism_v6"
+UI_THEME_VERSION = "glassmorphism_v7"
 
 if not hasattr(ae, "estimate_single_activity_tss") or not hasattr(ae, "estimate_if_and_tss_arrays"):
     ae = importlib.reload(ae)
@@ -1821,11 +1821,12 @@ def render_csv_upload_panel(
             return
 
         # 미리보기 요약 KPI (신규 반영 예정 기준)
-        m_cols = st.columns(4)
-        m_cols[0].metric("신규 반영 건수", f"{merged['new_count']}건")
-        m_cols[1].metric("총 거리", f"{merged['total_distance_km']:,.1f} km")
-        m_cols[2].metric("총 획득고도", f"{merged['total_elevation_m']:,.0f} m")
-        m_cols[3].metric("추정 TSS 합계", f"{merged['total_est_tss']:,.0f} TSS")
+        with st.container(key="csv_kpi_4col"):
+            m_cols = st.columns(4)
+            m_cols[0].metric("신규 반영 건수", f"{merged['new_count']}건")
+            m_cols[1].metric("총 거리", f"{merged['total_distance_km']:,.1f} km")
+            m_cols[2].metric("총 획득고도", f"{merged['total_elevation_m']:,.0f} m")
+            m_cols[3].metric("추정 TSS 합계", f"{merged['total_est_tss']:,.0f} TSS")
 
         preview_df = build_preview_dataframe(merged["records"])
         st.dataframe(preview_df, width="stretch", hide_index=True)

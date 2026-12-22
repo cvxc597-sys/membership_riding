@@ -1,7 +1,7 @@
-"""좌측 상시 고정 슬림 세로 아이콘 레일(Left Fixed Navigation Rail) 및 단일 뷰 앱 셸 모듈.
+"""최상단 고정 캡슐형 슬림 가로 네비게이션 바(Top Fixed Navigation Bar) 및 단일 뷰 앱 셸 모듈.
 
-- 데스크톱과 모바일 모든 해상도에서 좌측 56px 고정 글래스 세로 아이콘 레일로 동작한다.
-- 최상단에 오늘 일자 숫자 배지를 표시하고, 모든 메뉴 전환 아이콘은 단색 라인 SVG로만 렌더링한다.
+- 데스크톱과 모바일 모든 해상도에서 화면 최상단 캡슐형 고정 글래스 네비게이션 바(height 52px)로 동작한다.
+- 좌측에 오늘 일자 숫자 배지를 표시하고, 7개 메뉴 전환 아이콘을 가로 1줄 단색 라인 SVG로 균등 배치한다.
 - 현재 활성 메뉴는 흰색 원형 솔리드 배경(#FFFFFF) + 다크 아이콘(#0F172A)으로 강조한다.
 """
 
@@ -16,7 +16,7 @@ import streamlit as st
 
 import ui_components as uic
 
-UI_THEME_VERSION = "glassmorphism_v6"
+UI_THEME_VERSION = "glassmorphism_v7"
 logger = logging.getLogger(__name__)
 
 KST_TZ = timezone(timedelta(hours=9))
@@ -71,7 +71,7 @@ def resolve_active_view_key(is_admin: bool = False) -> str:
 
 
 def render_icon_rail_nav(is_admin: bool = False) -> str:
-    """좌측 슬림 세로 아이콘 레일(최상단 오늘 일자 배지 + 단색 라인 SVG 메뉴 버튼)을 렌더링한다."""
+    """상단 고정 캡슐형 가로 네비게이션 바(좌측 오늘 일자 배지 + 단색 라인 SVG 메뉴 버튼)를 렌더링한다."""
     current_view = resolve_active_view_key(is_admin=is_admin)
     now_kst = datetime.now(KST_TZ)
     today_num = now_kst.day
@@ -132,8 +132,7 @@ def render_bento_kpi_2x2(cards: list[dict[str, Any]]) -> None:
         )
 
     grid_html = (
-        "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));"
-        "gap:12px;margin:8px 0 16px 0;width:100%;max-width:100%;box-sizing:border-box;'>"
+        "<div class='bento-kpi-4grid'>"
         f"{''.join(card_html_parts)}"
         "</div>"
     )

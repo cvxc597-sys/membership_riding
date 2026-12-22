@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import html
 import math
 from typing import Any
 
@@ -17,7 +18,7 @@ import streamlit as st
 
 import ui_components as uic
 
-UI_THEME_VERSION = "glassmorphism_v6"
+UI_THEME_VERSION = "glassmorphism_v7"
 
 # ---------------------------------------------------------------------------
 # 기본 폴백 및 사이클링 물리 상수
@@ -262,8 +263,17 @@ def build_power_curve_figure(
         )
     )
 
+    max_watts = max(max(cur_watts, default=100.0), max(tgt_watts, default=100.0), 100.0)
+
     fig.update_layout(
-        title={"text": "파워 지속 곡선 비교 (15초 · 1분 · 5분 · 20분 · 60분)", "font": {"color": "#E2E8F0", "size": 15}},
+        title={
+            "text": "파워 지속 곡선 비교 (15초 · 1분 · 5분 · 20분 · 60분)",
+            "x": 0.01,
+            "xanchor": "left",
+            "y": 0.95,
+            "yanchor": "top",
+            "font": {"color": "#E2E8F0", "size": 14.5},
+        },
         xaxis_title="지속 구간",
         yaxis_title="예상 최고 파워 (W)",
         hovermode="x unified",
@@ -271,10 +281,21 @@ def build_power_curve_figure(
         plot_bgcolor="rgba(15, 23, 36, 0.35)",
         font={"family": "Pretendard Variable, Pretendard, sans-serif", "color": "#CBD5E1"},
         xaxis={"gridcolor": "rgba(255,255,255,0.07)", "zerolinecolor": "rgba(255,255,255,0.10)"},
-        yaxis={"gridcolor": "rgba(255,255,255,0.07)", "zerolinecolor": "rgba(255,255,255,0.10)"},
-        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1, "font": {"color": "#CBD5E1"}},
-        margin={"l": 20, "r": 20, "t": 56, "b": 20},
-        height=340,
+        yaxis={
+            "gridcolor": "rgba(255,255,255,0.07)",
+            "zerolinecolor": "rgba(255,255,255,0.10)",
+            "range": [0, round(max_watts * 1.18, 1)],
+        },
+        legend={
+            "orientation": "h",
+            "yanchor": "top",
+            "y": -0.22,
+            "xanchor": "left",
+            "x": 0,
+            "font": {"color": "#CBD5E1", "size": 11.5},
+        },
+        margin={"l": 16, "r": 16, "t": 68, "b": 80},
+        height=375,
     )
     return fig
 
@@ -428,24 +449,25 @@ def render_wkg_simulator(
     # -----------------------------------------------------------------------
     with st.container(border=True):
         st.markdown("##### 목표 W/kg 원클릭 프리셋 (현재 선택된 목표 체중 기준 필요 FTP 자동 역산)")
-        preset_cols = st.columns([1, 1, 1, 1, 1.1])
-        for idx, preset_val in enumerate(WPK_PRESETS):
-            with preset_cols[idx]:
+        with st.container(key="sim_preset_grid"):
+            preset_cols = st.columns([1, 1, 1, 1, 1.1])
+            for idx, preset_val in enumerate(WPK_PRESETS):
+                with preset_cols[idx]:
+                    st.button(
+                        f"목표 {preset_val:.1f} W/kg",
+                        key=f"btn_preset_wpk_{preset_val:.1f}",
+                        width="stretch",
+                        on_click=_apply_wpk_preset,
+                        args=(preset_val,),
+                    )
+            with preset_cols[4]:
                 st.button(
-                    f"목표 {preset_val:.1f} W/kg",
-                    key=f"btn_preset_wpk_{preset_val:.1f}",
+                    "기본값 복원",
+                    key="btn_reset_wkg_simulator",
                     width="stretch",
-                    on_click=_apply_wpk_preset,
-                    args=(preset_val,),
+                    on_click=_reset_simulator_to_profile,
+                    args=(safe_default_goal_weight, safe_cur_ftp),
                 )
-        with preset_cols[4]:
-            st.button(
-                "기본값 복원",
-                key="btn_reset_wkg_simulator",
-                width="stretch",
-                on_click=_reset_simulator_to_profile,
-                args=(safe_default_goal_weight, safe_cur_ftp),
-            )
 
         slider_col1, slider_col2 = st.columns(2)
         with slider_col1:
@@ -487,28 +509,29 @@ def render_wkg_simulator(
     cur_category = get_coggan_category(cur_wpk)
     tgt_category = get_coggan_category(tgt_wpk)
 
-    kpi_cols = st.columns(4)
-    kpi_cols[0].metric(
-        "시뮬레이션 W/kg",
-        f"{tgt_wpk:.2f} W/kg",
-        delta=f"{delta_wpk:+.2f} W/kg (현재 {cur_wpk:.2f})",
-    )
-    kpi_cols[1].metric(
-        "목표 FTP 변화량",
-        f"{target_ftp:.0f} W",
-        delta=f"{delta_ftp:+.0f} W (현재 {safe_cur_ftp:.0f}W)",
-    )
-    kpi_cols[2].metric(
-        "목표 체중 변화량",
-        f"{target_weight:.1f} kg",
-        delta=f"{delta_weight:+.1f} kg (현재 {safe_cur_weight:.1f}kg)",
-        delta_color="inverse",
-    )
-    kpi_cols[3].metric(
-        "미감량 시 필요 FTP",
-        f"{needed_ftp_no_loss:.0f} W",
-        delta=f"체중 감량으로 {saved_watts_by_weight_loss:+.0f} W 절약",
-    )
+    with st.container(key="sim_kpi_4col"):
+        kpi_cols = st.columns(4)
+        kpi_cols[0].metric(
+            "시뮬레이션 W/kg",
+            f"{tgt_wpk:.2f} W/kg",
+            delta=f"{delta_wpk:+.2f} W/kg (현재 {cur_wpk:.2f})",
+        )
+        kpi_cols[1].metric(
+            "목표 FTP 변화량",
+            f"{target_ftp:.0f} W",
+            delta=f"{delta_ftp:+.0f} W (현재 {safe_cur_ftp:.0f}W)",
+        )
+        kpi_cols[2].metric(
+            "목표 체중 변화량",
+            f"{target_weight:.1f} kg",
+            delta=f"{delta_weight:+.1f} kg (현재 {safe_cur_weight:.1f}kg)",
+            delta_color="inverse",
+        )
+        kpi_cols[3].metric(
+            "미감량 시 필요 FTP",
+            f"{needed_ftp_no_loss:.0f} W",
+            delta=f"체중 감량으로 {saved_watts_by_weight_loss:+.0f} W 절약",
+        )
 
     if cur_category != tgt_category:
         st.success(f"**Coggan 라이더 등급 변화**: `{cur_category}` → **`{tgt_category}`** (목표 달성 시 등급 상승)")
@@ -541,29 +564,44 @@ def render_wkg_simulator(
     climb_cols = st.columns(2)
     for col_ctx, res in zip(climb_cols, [namsan, bukak]):
         with col_ctx:
-            with st.container(border=True):
-                st.markdown(f"#### {res['course_name']}")
-                st.caption(res["subtitle"])
-                c1, c2, c3 = st.columns(3)
-                c1.metric(
-                    "현재 예상 기록",
-                    res["current_time_str"],
-                    delta=f"{res['current_speed_kmh']:.1f} km/h ({res['current_power_w']:.0f}W)",
-                    delta_color="off",
-                )
-                c2.metric(
-                    "목표 예상 기록",
-                    res["target_time_str"],
-                    delta=f"{res['target_speed_kmh']:.1f} km/h ({res['target_power_w']:.0f}W)",
-                    delta_color="off",
-                )
-                saved = res["saved_seconds"]
-                saved_label = f"-{saved:.1f}초 단축" if saved >= 0 else f"+{abs(saved):.1f}초 증가"
-                c3.metric(
-                    "예상 시간 변화",
-                    saved_label,
-                    delta=f"평속 {res['target_speed_kmh'] - res['current_speed_kmh']:+.1f} km/h",
-                )
+            saved = float(res["saved_seconds"])
+            speed_diff = float(res["target_speed_kmh"]) - float(res["current_speed_kmh"])
+            if saved > 0.05:
+                saved_label = f"-{saved:.1f}초 단축"
+                tone_cls = " is-saved"
+            elif saved < -0.05:
+                saved_label = f"+{abs(saved):.1f}초 증가"
+                tone_cls = " is-slower"
+            else:
+                saved_label = "변화 없음 (0.0초)"
+                tone_cls = ""
+
+            climb_card_html = (
+                "<div class='glass-card'>"
+                "<div class='climb-course-header'>"
+                f"<h4 class='climb-course-title'>{html.escape(str(res['course_name']))}</h4>"
+                f"<div class='climb-course-sub'>{html.escape(str(res['subtitle']))}</div>"
+                "</div>"
+                "<div class='climb-sub-grid'>"
+                "<div class='climb-sub-box'>"
+                "<div class='climb-sub-label'>현재 예상 기록</div>"
+                f"<div class='climb-sub-value tabular-nums'>{html.escape(str(res['current_time_str']))}</div>"
+                f"<div class='climb-sub-delta tabular-nums'>{res['current_speed_kmh']:.1f} km/h ({res['current_power_w']:.0f}W)</div>"
+                "</div>"
+                "<div class='climb-sub-box'>"
+                "<div class='climb-sub-label'>목표 예상 기록</div>"
+                f"<div class='climb-sub-value tabular-nums'>{html.escape(str(res['target_time_str']))}</div>"
+                f"<div class='climb-sub-delta tabular-nums'>{res['target_speed_kmh']:.1f} km/h ({res['target_power_w']:.0f}W)</div>"
+                "</div>"
+                "<div class='climb-sub-box'>"
+                "<div class='climb-sub-label'>예상 시간 변화</div>"
+                f"<div class='climb-sub-value{tone_cls} tabular-nums'>{html.escape(saved_label)}</div>"
+                f"<div class='climb-sub-delta{tone_cls} tabular-nums'>평속 {speed_diff:+.1f} km/h</div>"
+                "</div>"
+                "</div>"
+                "</div>"
+            )
+            st.markdown(climb_card_html, unsafe_allow_html=True)
 
     # -----------------------------------------------------------------------
     # 4. Plotly 파워 지속 곡선 비교 차트
@@ -576,7 +614,11 @@ def render_wkg_simulator(
             target_ftp=target_ftp,
             target_weight=target_weight,
         )
-        st.plotly_chart(power_curve_fig, width="stretch")
+        st.plotly_chart(
+            power_curve_fig,
+            width="stretch",
+            config={"displayModeBar": False, "responsive": True},
+        )
 
     # -----------------------------------------------------------------------
     # 5. 동적 훈련 처방 카드 & Coggan 7존 + Sweet Spot 비교표

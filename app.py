@@ -37,7 +37,7 @@ import csv_import_module as _csv_mod
 import simulator_module as _sim_mod
 import ui_components as uic
 
-UI_THEME_VERSION = "glassmorphism_v6"
+UI_THEME_VERSION = "glassmorphism_v7"
 
 # Streamlit Cloud 핫리로드 시 sys.modules에 구버전 하위 모듈(이전 CSS/3x2 세로 버튼 등)이 캐시되어 남는 현상 강제 갱신
 if (
@@ -2360,9 +2360,13 @@ def _handle_strava_oauth_callback(worksheets: dict[str, Any]) -> None:
 
 
 def _style_altair_glass_chart(chart: Any, height: int = 260) -> Any:
-    """Altair 차트에 글래스모피즘 다크 투명 배경 및 슬레이트 축 테마를 적용한다."""
+    """Altair 차트에 글래스모피즘 다크 투명 배경, 상단 여유 패딩 및 하단 가로 범례 테마를 적용한다."""
     return (
-        chart.properties(height=height, background="transparent")
+        chart.properties(
+            height=height,
+            background="transparent",
+            padding={"top": 14, "bottom": 8, "left": 4, "right": 8},
+        )
         .configure_view(strokeOpacity=0)
         .configure_axis(
             gridColor="rgba(255, 255, 255, 0.08)",
@@ -2374,6 +2378,8 @@ def _style_altair_glass_chart(chart: Any, height: int = 260) -> Any:
             titleFont="Pretendard Variable, Pretendard, sans-serif",
         )
         .configure_legend(
+            orient="bottom",
+            direction="horizontal",
             labelColor="#CBD5E1",
             titleColor="#94A3B8",
             labelFont="Pretendard Variable, Pretendard, sans-serif",
@@ -2822,14 +2828,28 @@ def render_view_power(user: dict[str, Any], user_raw_df: pd.DataFrame, embedded:
     with st.expander("15초~60분 구간별 피크 파워 직접 입력 / 보정", expanded=user_raw_df.empty):
         if is_est:
             st.caption("현재 FTP와 동기화된 활동 파워를 바탕으로 추정치가 자동 입력되어 있습니다. 실제 측정값을 넣으면 즉시 재진단됩니다.")
-        r1 = st.columns(4)
+        with st.container(key="power_peaks_4col"):
+            r1 = st.columns(4)
+            user_peaks: dict[str, float] = {}
+            for dur_key, col_ctx in [
+                ("15s", r1[0]),
+                ("1m", r1[1]),
+                ("2m", r1[2]),
+                ("5m", r1[3]),
+            ]:
+                with col_ctx:
+                    user_peaks[dur_key] = float(
+                        st.number_input(
+                            f"{ae.DURATION_LABELS[dur_key]} (W)",
+                            min_value=10.0,
+                            max_value=2500.0,
+                            value=float(est_peaks[dur_key]),
+                            step=5.0,
+                            key=f"view_power_peak_{dur_key}",
+                        )
+                    )
         r2 = st.columns(3)
-        user_peaks: dict[str, float] = {}
         for dur_key, col_ctx in [
-            ("15s", r1[0]),
-            ("1m", r1[1]),
-            ("2m", r1[2]),
-            ("5m", r1[3]),
             ("10m", r2[0]),
             ("20m", r2[1]),
             ("60m", r2[2]),
@@ -2918,7 +2938,7 @@ def render_view_load(user: dict[str, Any], user_raw_df: pd.DataFrame, embedded: 
     weekly_if = ae.analyze_weekly_volume_and_if(activities_df=user_raw_df, ftp_w=ftp_w)
 
     if not pmc["has_data"]:
-        st.info("동기화된 라이딩 활동이 없습니다. 좌측 레일의 **데이터 업로드·연동** 또는 **라이딩 로그** 메뉴에서 활동을 먼저 추가해 주세요.")
+        st.info("동기화된 라이딩 활동이 없습니다. 상단 네비게이션 바의 **데이터 업로드·연동** 또는 **라이딩 로그** 메뉴에서 활동을 먼저 추가해 주세요.")
         return
 
     safe_load_prescription = _escape_markdown_tilde(pmc["recovery_prescription"])
@@ -2927,16 +2947,17 @@ def render_view_load(user: dict[str, Any], user_raw_df: pd.DataFrame, embedded: 
     else:
         st.info(f"**{pmc['status_label']}** (Form {pmc['current_form']:+.1f}) — {safe_load_prescription}")
 
-    m_cols = st.columns(4)
-    m_cols[0].metric("체력 (CTL · 42일)", f"{pmc['current_ctl']:.1f}")
-    m_cols[1].metric("피로 (ATL · 7일)", f"{pmc['current_atl']:.1f}")
-    m_cols[2].metric("당일 Form (TSB)", f"{pmc['current_form']:+.1f}")
-    if weekly_if["has_data"] and weekly_if["latest_week"]:
-        lw = weekly_if["latest_week"]
-        tss_delta = f"4주 평균 대비 {lw['tss_vs_4w_pct']:+.1f}%" if pd.notna(lw.get("tss_vs_4w_pct")) else "기준 주차"
-        m_cols[3].metric("최근 주간 TSS", f"{lw['weekly_tss']:.0f}", delta=tss_delta)
-    else:
-        m_cols[3].metric("최근 주간 TSS", "-")
+    with st.container(key="load_kpi_4col"):
+        m_cols = st.columns(4)
+        m_cols[0].metric("체력 (CTL · 42일)", f"{pmc['current_ctl']:.1f}")
+        m_cols[1].metric("피로 (ATL · 7일)", f"{pmc['current_atl']:.1f}")
+        m_cols[2].metric("당일 Form (TSB)", f"{pmc['current_form']:+.1f}")
+        if weekly_if["has_data"] and weekly_if["latest_week"]:
+            lw = weekly_if["latest_week"]
+            tss_delta = f"4주 평균 대비 {lw['tss_vs_4w_pct']:+.1f}%" if pd.notna(lw.get("tss_vs_4w_pct")) else "기준 주차"
+            m_cols[3].metric("최근 주간 TSS", f"{lw['weekly_tss']:.0f}", delta=tss_delta)
+        else:
+            m_cols[3].metric("최근 주간 TSS", "-")
 
     # 최근 90일 PMC 멀티라인 차트
     with st.container(border=True):
@@ -3193,7 +3214,7 @@ def render_view_logs(
                     key="logs_sync_max_pages",
                 )
             with s_col2:
-                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                st.markdown("<div class='desktop-align-spacer'></div>", unsafe_allow_html=True)
                 if st.button("Strava 라이딩 즉시 동기화", width="stretch", type="primary", key="logs_sync_btn"):
                     with st.spinner("Strava 라이딩 데이터를 불러오는 중..."):
                         try:
@@ -3219,14 +3240,14 @@ def render_view_logs(
                             st.error(f"활동 동기화 실패: {_format_friendly_operational_error(exc)}")
         else:
             st.warning(
-                "아직 Strava 계정이 연동되지 않았습니다. 아래 버튼으로 연동하거나 좌측 레일의 "
+                "아직 Strava 계정이 연동되지 않았습니다. 아래 버튼으로 연동하거나 상단 네비게이션 바의 "
                 "**데이터 업로드·연동** 메뉴에서 CSV 파일을 업로드해 기록을 추가할 수 있습니다."
             )
             st.link_button("Connect with Strava", auth_url, width="stretch", type="primary")
 
     if user_raw_df is None or user_raw_df.empty:
         st.info(
-            "저장된 라이딩 활동이 없습니다. 위 **Strava 연동·동기화** 또는 좌측 레일의 "
+            "저장된 라이딩 활동이 없습니다. 위 **Strava 연동·동기화** 또는 상단 네비게이션 바의 "
             "**데이터 업로드·연동** 메뉴를 이용해 주세요."
         )
         return
@@ -3290,11 +3311,12 @@ def render_view_logs(
     valid_wpk = filtered_df["w_per_kg"].dropna()
     f_wpk = float(valid_wpk.mean()) if not valid_wpk.empty else 0.0
 
-    k_cols = st.columns(4)
-    k_cols[0].metric("필터된 라이딩", f"{len(filtered_df)}회")
-    k_cols[1].metric("총 거리", f"{f_dist:,.1f} km")
-    k_cols[2].metric("총 획득고도", f"{f_elev:,.0f} m")
-    k_cols[3].metric("평균 평속 / W/kg", f"{f_speed:.1f} km/h · {f_wpk:.2f}" if f_wpk > 0 else f"{f_speed:.1f} km/h")
+    with st.container(key="logs_kpi_4col"):
+        k_cols = st.columns(4)
+        k_cols[0].metric("필터된 라이딩", f"{len(filtered_df)}회")
+        k_cols[1].metric("총 거리", f"{f_dist:,.1f} km")
+        k_cols[2].metric("총 획득고도", f"{f_elev:,.0f} m")
+        k_cols[3].metric("평균 평속 / W/kg", f"{f_speed:.1f} km/h · {f_wpk:.2f}" if f_wpk > 0 else f"{f_speed:.1f} km/h")
 
     display_df = filtered_df[
         [
@@ -3405,7 +3427,7 @@ def render_view_sync(
                     key="sync_view_max_pages",
                 )
             with sc2:
-                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                st.markdown("<div class='desktop-align-spacer'></div>", unsafe_allow_html=True)
                 if st.button("Strava 라이딩 동기화", width="stretch", type="primary", key="sync_view_btn"):
                     with st.spinner("Strava 라이딩 데이터를 불러오는 중..."):
                         try:
@@ -3430,7 +3452,7 @@ def render_view_sync(
                         except Exception as exc:
                             st.error(f"활동 동기화 실패: {_format_friendly_operational_error(exc)}")
             with sc3:
-                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                st.markdown("<div class='desktop-align-spacer'></div>", unsafe_allow_html=True)
                 st.link_button("Connect with Strava (재연동)", auth_url, width="stretch")
         else:
             st.warning("아직 Strava 계정이 연동되지 않았습니다.")
