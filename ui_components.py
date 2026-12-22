@@ -16,7 +16,7 @@ from urllib.parse import quote
 import pandas as pd
 import streamlit as st
 
-UI_THEME_VERSION = "glassmorphism_v4"
+UI_THEME_VERSION = "glassmorphism_v5"
 KST_TZ = timezone(timedelta(hours=9))
 WEEKDAY_KR = ("월", "화", "수", "목", "금", "토", "일")
 
@@ -242,7 +242,9 @@ def inject_global_glass_css(
         )
 
     refresh_mask = get_svg_mask_data_uri("refresh")
-    desktop_left_pad = "calc(62px + 2.2rem)" if show_rail else "1.5rem"
+    desktop_left_pad = "calc(56px + 2.0rem)" if show_rail else "1.5rem"
+    tablet_left_pad = "calc(56px + 1.0rem)" if show_rail else "1.0rem"
+    mobile_left_pad = "calc(56px + 11px)" if show_rail else "12px"
     container_max_width = "1320px" if show_rail else "540px"
     desktop_top_pad = "1.4rem" if show_rail else "4.2rem"
 
@@ -344,44 +346,62 @@ div[data-testid="stBottomBlockContainer"],
     background-color: transparent !important;
 }}
 
-/* 메인 콘텐츠 영역 여백 (Streamlit 1.67 stMainBlockContainer 및 구형 .block-container 동시 대응) */
+/* 메인 콘텐츠 영역 여백 (좌측 56px 고정 레일 오프셋 + 우측 하단 Manage app 배지 최소 여백 64px) */
 div[data-testid="stMainBlockContainer"],
 .block-container {{
     max-width: {container_max_width} !important;
     padding-top: {desktop_top_pad} !important;
-    padding-bottom: 2.6rem !important;
+    padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
     padding-left: {desktop_left_pad} !important;
-    padding-right: 2.2rem !important;
+    padding-right: 2.0rem !important;
 }}
 
 /* -----------------------------------------------------------------------
-   좌측 슬림 세로 아이콘 레일 네비게이션 (데스크톱 60px 고정 / 모바일 하단 독)
+   좌측 상시 고정 슬림 세로 아이콘 레일 (Left Fixed Navigation Rail · 56px)
    ----------------------------------------------------------------------- */
 .st-key-rail_nav_shell {{
     position: fixed !important;
-    top: 0 !important;
     left: 0 !important;
-    bottom: 0 !important;
-    width: 60px !important;
-    z-index: 1000 !important;
-    background: rgba(12, 19, 29, 0.72) !important;
+    top: 0 !important;
+    right: auto !important;
+    bottom: auto !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    width: 56px !important;
+    z-index: 999 !important;
+    background: rgba(12, 19, 29, 0.76) !important;
     backdrop-filter: blur(20px) !important;
     -webkit-backdrop-filter: blur(20px) !important;
     border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
-    padding: 16px 0 20px 0 !important;
+    border-top: none !important;
+    border-left: none !important;
+    border-bottom: none !important;
+    border-radius: 0 !important;
+    padding: 14px 0 24px 0 !important;
     display: flex !important;
     flex-direction: column !important;
     align-items: center !important;
     justify-content: flex-start !important;
     gap: 11px !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
+}}
+.st-key-rail_nav_shell::-webkit-scrollbar {{
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
 }}
 
 .st-key-rail_nav_shell > div {{
     display: flex !important;
     flex-direction: column !important;
     align-items: center !important;
+    justify-content: flex-start !important;
     gap: 11px !important;
     width: 100% !important;
+    flex-shrink: 0 !important;
 }}
 
 .st-key-rail_nav_shell [data-testid="stElementContainer"],
@@ -392,6 +412,7 @@ div[data-testid="stMainBlockContainer"],
     display: flex !important;
     justify-content: center !important;
     align-items: center !important;
+    flex-shrink: 0 !important;
 }}
 
 /* 최상단 오늘 일자 배지 */
@@ -479,33 +500,6 @@ div[data-testid="stMainBlockContainer"],
 .st-key-rail_btn_{active_nav_key} button::before,
 .st-key-rail_btn_{active_nav_key} button:hover::before {{
     background-color: #0F172A !important;
-}}
-
-@media (min-width: 769px) {{
-    .st-key-rail_nav_shell button::after {{
-        content: var(--rail-label, "");
-        position: absolute;
-        left: 52px;
-        top: 50%;
-        transform: translateY(-50%) translateX(-4px);
-        background: rgba(15, 23, 36, 0.95);
-        color: #F8FAFC;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        border-radius: 8px;
-        padding: 5px 10px;
-        font-size: 12px;
-        font-weight: 600;
-        white-space: nowrap;
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity 0.15s ease, transform 0.15s ease;
-        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38);
-        z-index: 1200;
-    }}
-    .st-key-rail_nav_shell button:hover::after {{
-        opacity: 1;
-        transform: translateY(-50%) translateX(0);
-    }}
 }}
 
 /* -----------------------------------------------------------------------
@@ -1298,53 +1292,90 @@ button[data-baseweb="tab"][aria-selected="true"] {{
     color: #F8FAFC !important;
 }}
 
-/* 모바일 반응형: 좌측 레일을 Manage app 배지 위쪽 안전 위치의 하단 글래스 미니 독으로 전환 */
+/* 태블릿·모바일 반응형: 하단 플로팅 바 없이 좌측 56px 고정 세로 레일 유지 */
 @media (max-width: 768px) {{
     div[data-testid="stMainBlockContainer"],
     .block-container {{
         padding-top: 1.0rem !important;
-        padding-left: 0.9rem !important;
-        padding-right: 0.9rem !important;
-        padding-bottom: calc(8.8rem + env(safe-area-inset-bottom, 0px)) !important;
-    }}
-    .st-key-rail_nav_shell {{
-        top: auto !important;
-        left: 12px !important;
-        right: 12px !important;
-        bottom: calc(56px + env(safe-area-inset-bottom, 0px)) !important;
-        width: auto !important;
-        height: 54px !important;
-        padding: 0 10px !important;
-        flex-direction: row !important;
-        justify-content: space-around !important;
-        align-items: center !important;
-        border-radius: 20px !important;
-        border: 1px solid rgba(255, 255, 255, 0.16) !important;
-        background: rgba(13, 20, 31, 0.90) !important;
-        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55) !important;
-    }}
-    .st-key-rail_nav_shell > div {{
-        flex-direction: row !important;
-        justify-content: space-around !important;
-        align-items: center !important;
-        gap: 4px !important;
-    }}
-    .rail-day-badge {{
-        width: 30px;
-        height: 32px;
-        margin-bottom: 0;
-    }}
-    .rail-day-num {{
-        font-size: 12px;
-    }}
-    .st-key-rail_nav_shell button {{
-        width: 36px !important;
-        height: 36px !important;
-        min-width: 36px !important;
-        min-height: 36px !important;
+        padding-left: {tablet_left_pad} !important;
+        padding-right: 1.0rem !important;
+        padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
     }}
     .readiness-gauge-row {{
         grid-template-columns: 1fr;
+    }}
+}}
+
+/* 소형 모바일(480px 이하): 좌측 56px 고정 레일 유지 + 본문 패딩·대형 타이포그래피 가독성 최적화 */
+@media (max-width: 480px) {{
+    div[data-testid="stMainBlockContainer"],
+    .block-container {{
+        padding-top: 0.85rem !important;
+        padding-left: {mobile_left_pad} !important;
+        padding-right: 11px !important;
+        padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+    }}
+    .st-key-rail_nav_shell {{
+        padding: 12px 0 20px 0 !important;
+        gap: 9px !important;
+    }}
+    .st-key-rail_nav_shell > div {{
+        gap: 9px !important;
+    }}
+    .rail-day-badge {{
+        width: 32px;
+        height: 34px;
+        margin-bottom: 4px;
+    }}
+    .rail-day-num {{
+        font-size: 12.5px;
+    }}
+    .st-key-rail_nav_shell button {{
+        width: 38px !important;
+        height: 38px !important;
+        min-width: 38px !important;
+        min-height: 38px !important;
+    }}
+    .hero-meta-date {{
+        font-size: 0.76rem;
+    }}
+    .hero-headline {{
+        font-size: 1.18rem !important;
+        line-height: 1.34 !important;
+    }}
+    .hero-inline-summary {{
+        font-size: 0.77rem;
+        gap: 5px 7px;
+    }}
+    .st-key-bento_card_1,
+    .st-key-bento_card_2,
+    .st-key-bento_card_3,
+    .st-key-bento_card_4,
+    .glass-card,
+    div[data-testid="stForm"],
+    div[data-testid="stVerticalBlockBorderWrapper"] {{
+        padding: 16px 15px !important;
+        border-radius: 16px !important;
+    }}
+    .bc-hero-num {{
+        font-size: 2.05rem;
+    }}
+    .rx-workout-title {{
+        font-size: 1.08rem;
+    }}
+    .recent-col-val {{
+        font-size: 1.15rem;
+    }}
+    .rx-judge-row {{
+        grid-template-columns: minmax(82px, 1fr) 1.2fr auto;
+        font-size: 0.74rem;
+        gap: 5px;
+    }}
+    .subpage-glass-header {{
+        padding: 14px 15px;
+    }}
+    .subpage-title {{
+        font-size: 1.04rem;
     }}
 }}
 </style>

@@ -37,7 +37,7 @@ import csv_import_module as _csv_mod
 import simulator_module as _sim_mod
 import ui_components as uic
 
-UI_THEME_VERSION = "glassmorphism_v4"
+UI_THEME_VERSION = "glassmorphism_v5"
 
 # Streamlit Cloud 핫리로드 시 sys.modules에 구버전 하위 모듈(이전 CSS/3x2 세로 버튼 등)이 캐시되어 남는 현상 강제 갱신
 if (

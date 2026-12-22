@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-UI_THEME_VERSION = "glassmorphism_v4"
+UI_THEME_VERSION = "glassmorphism_v5"
 
 # ---------------------------------------------------------------------------
 # 기본 폴백 상수 및 표준 스포츠 사이언스 기준표

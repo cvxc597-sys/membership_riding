@@ -1,6 +1,6 @@
-"""좌측 슬림 세로 아이콘 레일 네비게이션 및 단일 뷰(Single-View) 앱 셸 모듈.
+"""좌측 상시 고정 슬림 세로 아이콘 레일(Left Fixed Navigation Rail) 및 단일 뷰 앱 셸 모듈.
 
-- 데스크톱에서는 좌측 60px 고정 글래스 세로 아이콘 레일, 모바일에서는 하단 고정 미니 독으로 동작한다.
+- 데스크톱과 모바일 모든 해상도에서 좌측 56px 고정 글래스 세로 아이콘 레일로 동작한다.
 - 최상단에 오늘 일자 숫자 배지를 표시하고, 모든 메뉴 전환 아이콘은 단색 라인 SVG로만 렌더링한다.
 - 현재 활성 메뉴는 흰색 원형 솔리드 배경(#FFFFFF) + 다크 아이콘(#0F172A)으로 강조한다.
 """
@@ -16,7 +16,7 @@ import streamlit as st
 
 import ui_components as uic
 
-UI_THEME_VERSION = "glassmorphism_v4"
+UI_THEME_VERSION = "glassmorphism_v5"
 logger = logging.getLogger(__name__)
 
 KST_TZ = timezone(timedelta(hours=9))
