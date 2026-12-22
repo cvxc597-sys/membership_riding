@@ -17,7 +17,7 @@ import streamlit as st
 
 import ui_components as uic
 
-UI_THEME_VERSION = "glassmorphism_v5"
+UI_THEME_VERSION = "glassmorphism_v6"
 
 # ---------------------------------------------------------------------------
 # 기본 폴백 및 사이클링 물리 상수

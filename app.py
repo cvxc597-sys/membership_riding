@@ -37,7 +37,7 @@ import csv_import_module as _csv_mod
 import simulator_module as _sim_mod
 import ui_components as uic
 
-UI_THEME_VERSION = "glassmorphism_v5"
+UI_THEME_VERSION = "glassmorphism_v6"
 
 # Streamlit Cloud 핫리로드 시 sys.modules에 구버전 하위 모듈(이전 CSS/3x2 세로 버튼 등)이 캐시되어 남는 현상 강제 갱신
 if (
@@ -2699,7 +2699,7 @@ def render_view_home(
         with st.container(key="bento_card_2"):
             uic.render_workout_card_top(coaching_state)
             with st.container(key="workout_env_toggle"):
-                env_c1, env_c2, _ = st.columns([1.0, 1.0, 2.7], gap="small")
+                env_c1, env_c2 = st.columns(2, gap="small")
                 if env_c1.button("실내", key="env_btn_indoor", width="stretch"):
                     if active_env_mode != "indoor":
                         st.session_state["home_workout_env"] = "indoor"
@@ -3025,23 +3025,24 @@ def render_view_analysis(user: dict[str, Any], user_raw_df: pd.DataFrame) -> Non
         st.session_state["analysis_sub_tab"] = "load"
     sub_tab = str(st.session_state.get("analysis_sub_tab", "load"))
 
-    sw_c1, sw_c2, _ = st.columns([1.2, 1.2, 2.4], gap="small")
-    if sw_c1.button(
-        "훈련 부하 · 폼 (PMC)",
-        key="btn_analysis_tab_load",
-        type="primary" if sub_tab == "load" else "secondary",
-        width="stretch",
-    ):
-        st.session_state["analysis_sub_tab"] = "load"
-        st.rerun()
-    if sw_c2.button(
-        "파워 프로파일 진단",
-        key="btn_analysis_tab_power",
-        type="primary" if sub_tab == "power" else "secondary",
-        width="stretch",
-    ):
-        st.session_state["analysis_sub_tab"] = "power"
-        st.rerun()
+    with st.container(key="analysis_sub_toggle"):
+        sw_c1, sw_c2 = st.columns(2, gap="small")
+        if sw_c1.button(
+            "훈련 부하 · 폼 (PMC)",
+            key="btn_analysis_tab_load",
+            type="primary" if sub_tab == "load" else "secondary",
+            width="stretch",
+        ):
+            st.session_state["analysis_sub_tab"] = "load"
+            st.rerun()
+        if sw_c2.button(
+            "파워 프로파일 진단",
+            key="btn_analysis_tab_power",
+            type="primary" if sub_tab == "power" else "secondary",
+            width="stretch",
+        ):
+            st.session_state["analysis_sub_tab"] = "power"
+            st.rerun()
 
     st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
     if sub_tab == "power":

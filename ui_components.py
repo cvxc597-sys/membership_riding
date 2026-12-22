@@ -16,7 +16,7 @@ from urllib.parse import quote
 import pandas as pd
 import streamlit as st
 
-UI_THEME_VERSION = "glassmorphism_v5"
+UI_THEME_VERSION = "glassmorphism_v6"
 KST_TZ = timezone(timedelta(hours=9))
 WEEKDAY_KR = ("월", "화", "수", "목", "금", "토", "일")
 
@@ -242,9 +242,8 @@ def inject_global_glass_css(
         )
 
     refresh_mask = get_svg_mask_data_uri("refresh")
-    desktop_left_pad = "calc(56px + 2.0rem)" if show_rail else "1.5rem"
-    tablet_left_pad = "calc(56px + 1.0rem)" if show_rail else "1.0rem"
-    mobile_left_pad = "calc(56px + 11px)" if show_rail else "12px"
+    rail_w_desktop = "56px" if show_rail else "0px"
+    rail_w_mobile = "50px" if show_rail else "0px"
     container_max_width = "1320px" if show_rail else "540px"
     desktop_top_pad = "1.4rem" if show_rail else "4.2rem"
 
@@ -253,6 +252,7 @@ def inject_global_glass_css(
 @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css');
 
 :root {{
+    --rail-width: {rail_w_desktop};
     --glass-bg: rgba(24, 34, 48, 0.72);
     --glass-bg-hover: rgba(30, 42, 58, 0.80);
     --glass-border: rgba(255, 255, 255, 0.10);
@@ -268,9 +268,15 @@ def inject_global_glass_css(
     --accent-amber: #FBBF24;
 }}
 
+*, *::before, *::after {{
+    box-sizing: border-box;
+}}
+
 html, body {{
     background-color: #09101A !important;
     color-scheme: dark !important;
+    max-width: 100% !important;
+    overflow-x: clip !important;
 }}
 
 html, body, .stApp, [data-testid="stApp"], [class*="css"] {{
@@ -323,7 +329,7 @@ div[data-testid="stSidebarCollapsedControl"] {{
     visibility: hidden !important;
 }}
 
-/* 다크 산악 여명 배경 고정 레이어 + 라이트 테마 흰 배경 강제 투명화 */
+/* 다크 산악 여명 배경 고정 레이어 + 루트/메인 래퍼 가로 넘침 원천 차단 */
 .stApp,
 div[data-testid="stApp"] {{
     background-color: #09101A !important;
@@ -335,6 +341,8 @@ div[data-testid="stApp"] {{
     background-position: center center !important;
     background-repeat: no-repeat !important;
     color: var(--text-primary) !important;
+    max-width: 100% !important;
+    overflow-x: clip !important;
 }}
 
 div[data-testid="stAppViewContainer"],
@@ -344,20 +352,47 @@ div[data-testid="stBottomBlockContainer"],
 .main {{
     background: transparent !important;
     background-color: transparent !important;
+    max-width: 100% !important;
+    overflow-x: clip !important;
 }}
 
-/* 메인 콘텐츠 영역 여백 (좌측 56px 고정 레일 오프셋 + 우측 하단 Manage app 배지 최소 여백 64px) */
+div[data-testid="stHorizontalBlock"],
+div[data-testid="stColumn"],
+div[data-testid="stVerticalBlock"],
+div[data-testid="stElementContainer"],
+div[data-testid="stLayoutWrapper"],
+div[data-testid="stMarkdownContainer"],
+div[data-testid="stHtml"] {{
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+}}
+
+div[data-testid="stPlotlyChart"],
+div[data-testid="stVegaLiteChart"],
+div[data-testid="stDataFrame"],
+div[data-testid="stCode"],
+pre {{
+    max-width: 100% !important;
+    min-width: 0 !important;
+    overflow-x: auto !important;
+}}
+
+/* 메인 콘텐츠 영역 여백 (--rail-width 단일 변수 강제 동기화 + Manage app 최소 여백 64px) */
 div[data-testid="stMainBlockContainer"],
 .block-container {{
+    width: 100% !important;
     max-width: {container_max_width} !important;
     padding-top: {desktop_top_pad} !important;
     padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
-    padding-left: {desktop_left_pad} !important;
-    padding-right: 2.0rem !important;
+    padding-left: calc(var(--rail-width) + 1.8rem) !important;
+    padding-right: 1.8rem !important;
+    overflow-x: clip !important;
+    box-sizing: border-box !important;
 }}
 
 /* -----------------------------------------------------------------------
-   좌측 상시 고정 슬림 세로 아이콘 레일 (Left Fixed Navigation Rail · 56px)
+   좌측 상시 고정 슬림 세로 아이콘 레일 (Left Fixed Navigation Rail · --rail-width 동기화)
    ----------------------------------------------------------------------- */
 .st-key-rail_nav_shell {{
     position: fixed !important;
@@ -367,7 +402,9 @@ div[data-testid="stMainBlockContainer"],
     bottom: auto !important;
     height: 100vh !important;
     height: 100dvh !important;
-    width: 56px !important;
+    width: var(--rail-width) !important;
+    min-width: var(--rail-width) !important;
+    max-width: var(--rail-width) !important;
     z-index: 999 !important;
     background: rgba(12, 19, 29, 0.76) !important;
     backdrop-filter: blur(20px) !important;
@@ -518,6 +555,11 @@ div[data-testid="stVerticalBlockBorderWrapper"] {{
     border-radius: 18px !important;
     padding: 22px 24px !important;
     box-shadow: 0 14px 36px rgba(4, 9, 18, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+    box-sizing: border-box !important;
 }}
 
 div[data-testid="stHorizontalBlock"]:has(.st-key-bento_card_1),
@@ -645,41 +687,54 @@ div[data-testid="stLinkButton"] > a {{
 }}
 
 .st-key-hero_unit_toggle {{
+    width: 100% !important;
+    max-width: 100% !important;
     background: rgba(18, 28, 42, 0.82) !important;
     backdrop-filter: blur(14px) !important;
     border: 1px solid rgba(255, 255, 255, 0.16) !important;
     border-radius: 999px !important;
     padding: 3px !important;
+    overflow: hidden !important;
 }}
 .st-key-hero_unit_toggle div[data-testid="stHorizontalBlock"] {{
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
     gap: 3px !important;
     align-items: center !important;
-    flex-wrap: nowrap !important;
+    width: 100% !important;
 }}
 .st-key-hero_unit_toggle div[data-testid="stColumn"] {{
-    width: auto !important;
+    width: 100% !important;
     min-width: 0 !important;
-    flex: 1 1 0 !important;
+    max-width: 100% !important;
+    flex: unset !important;
 }}
 .st-key-hero_unit_toggle button {{
+    width: 100% !important;
+    min-width: 0 !important;
     border-radius: 999px !important;
     height: 30px !important;
     min-height: 30px !important;
-    padding: 0 11px !important;
-    font-size: 0.78rem !important;
+    padding: 0 6px !important;
+    font-size: 0.77rem !important;
     font-weight: 600 !important;
     background: transparent !important;
     border: none !important;
     color: #E2E8F0 !important;
     box-shadow: none !important;
     white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
 }}
 .st-key-hero_unit_toggle button div,
 .st-key-hero_unit_toggle button p,
 .st-key-hero_unit_toggle button span {{
-    font-size: 0.78rem !important;
+    font-size: 0.77rem !important;
     font-weight: 600 !important;
     color: #E2E8F0 !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
 }}
 .st-key-hero_unit_toggle button:hover {{
     background: rgba(255, 255, 255, 0.08) !important;
@@ -706,23 +761,46 @@ div[data-testid="stLinkButton"] > a {{
     font-weight: 700 !important;
 }}
 
-/* 우상단 추천 훈련 카드 내 실내 / 야외 알약 토글 */
-.st-key-workout_env_toggle div[data-testid="stHorizontalBlock"] {{
+/* 우상단 추천 훈련 카드 내 실내 / 야외 2열 균등 알약 토글 및 분석 서브탭 토글 */
+.st-key-workout_env_toggle {{
+    width: 100% !important;
+    max-width: 216px !important;
+}}
+.st-key-analysis_sub_toggle {{
+    width: 100% !important;
+    max-width: 360px !important;
+}}
+.st-key-workout_env_toggle div[data-testid="stHorizontalBlock"],
+.st-key-analysis_sub_toggle div[data-testid="stHorizontalBlock"] {{
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 8px !important;
     align-items: center !important;
-    flex-wrap: nowrap !important;
+    width: 100% !important;
+}}
+.st-key-workout_env_toggle div[data-testid="stColumn"],
+.st-key-analysis_sub_toggle div[data-testid="stColumn"] {{
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    flex: unset !important;
 }}
 .st-key-workout_env_toggle button {{
+    width: 100% !important;
+    min-width: 0 !important;
     border-radius: 999px !important;
     height: 33px !important;
     min-height: 33px !important;
-    padding: 0 16px !important;
+    padding: 0 10px !important;
     font-size: 0.82rem !important;
     font-weight: 600 !important;
     background: rgba(255, 255, 255, 0.07) !important;
     border: 1px solid rgba(255, 255, 255, 0.14) !important;
     color: #E2E8F0 !important;
     box-shadow: none !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
 }}
 .st-key-workout_env_toggle button div,
 .st-key-workout_env_toggle button p,
@@ -796,26 +874,33 @@ div[data-testid="stLinkButton"] > a {{
 /* 벤토 카드 내부 타이포그래피 & 배지 */
 .bc-header {{
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 6px 8px;
     margin-bottom: 14px;
+    min-width: 0;
 }}
 .bc-title {{
     font-size: 0.90rem;
     font-weight: 700;
     color: #E2E8F0;
     letter-spacing: -0.01em;
+    min-width: 0;
+    overflow-wrap: anywhere;
 }}
 .bc-pill {{
     display: inline-flex;
     align-items: center;
-    padding: 3px 11px;
+    padding: 3px 10px;
     border-radius: 999px;
     font-size: 0.74rem;
     font-weight: 600;
     line-height: 1.35;
     white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }}
 .bc-pill-green {{
     background: rgba(74, 222, 128, 0.14);
@@ -846,27 +931,30 @@ div[data-testid="stLinkButton"] > a {{
 /* 좌상단 카드: 도넛 게이지 & 구간 범례 */
 .readiness-gauge-row {{
     display: grid;
-    grid-template-columns: minmax(128px, 0.95fr) minmax(150px, 1.15fr);
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
     align-items: center;
     gap: 12px;
     margin: 6px 0 20px 0;
+    min-width: 0;
 }}
 .readiness-legend {{
     display: flex;
     flex-direction: column;
     gap: 6px;
+    min-width: 0;
 }}
 .legend-tier {{
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 4px 11px;
+    padding: 4px 10px;
     border-radius: 999px;
     font-size: 0.78rem;
     color: #94A3B8;
     border: 1px solid transparent;
     font-variant-numeric: tabular-nums;
+    min-width: 0;
 }}
 .legend-tier-active {{
     color: #F8FAFC;
@@ -877,13 +965,21 @@ div[data-testid="stLinkButton"] > a {{
 .legend-note {{
     font-size: 0.73rem;
     color: #64748B;
-    padding-left: 11px;
+    padding-left: 10px;
     margin-top: 3px;
 }}
 .donut-wrap {{
     display: flex;
     align-items: center;
     justify-content: center;
+    min-width: 0;
+    width: 100%;
+}}
+.donut-svg {{
+    width: 100%;
+    max-width: 162px;
+    height: auto;
+    display: block;
 }}
 
 /* 좌상단 카드: 4행 양방향 기준선 수평 레인지 바 */
@@ -971,7 +1067,16 @@ div[data-testid="stLinkButton"] > a {{
     margin-bottom: 3px;
 }}
 .rx-svg-wrap {{
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
     margin-bottom: 12px;
+}}
+.workout-blocks-svg {{
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    display: block;
 }}
 .rx-spec-grid {{
     display: flex;
@@ -980,20 +1085,27 @@ div[data-testid="stLinkButton"] > a {{
     padding-bottom: 12px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     margin-bottom: 11px;
+    min-width: 0;
 }}
 .rx-spec-row {{
     display: grid;
-    grid-template-columns: 88px 1fr;
+    grid-template-columns: minmax(66px, 84px) minmax(0, 1fr);
     align-items: baseline;
+    gap: 8px;
     font-size: 0.81rem;
+    min-width: 0;
 }}
 .rx-spec-key {{
     color: #94A3B8;
+    min-width: 0;
 }}
 .rx-spec-val {{
     color: #F8FAFC;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: keep-all;
 }}
 
 .rx-judge-list {{
@@ -1001,42 +1113,51 @@ div[data-testid="stLinkButton"] > a {{
     flex-direction: column;
     gap: 8px;
     margin-bottom: 12px;
+    min-width: 0;
 }}
 .rx-judge-row {{
     display: grid;
-    grid-template-columns: minmax(105px, 1.1fr) 1.3fr auto;
-    align-items: baseline;
-    gap: 8px;
+    grid-template-columns: minmax(0, 1.2fr) auto auto;
+    align-items: center;
+    gap: 6px 8px;
     font-size: 0.79rem;
     padding-bottom: 6px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+    min-width: 0;
 }}
 .rx-judge-name {{
     color: #CBD5E1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: keep-all;
 }}
 .rx-judge-metric {{
     color: #F8FAFC;
     text-align: right;
     font-variant-numeric: tabular-nums;
+    min-width: 0;
+    white-space: nowrap;
 }}
 .rx-judge-range {{
     color: #64748B;
-    font-size: 0.73rem;
-    margin-left: 6px;
+    font-size: 0.72rem;
+    margin-left: 5px;
 }}
 .rx-judge-ok {{
     color: #4ADE80;
     font-weight: 700;
-    font-size: 0.77rem;
-    min-width: 52px;
+    font-size: 0.76rem;
     text-align: right;
+    white-space: nowrap;
+    flex-shrink: 0;
 }}
 .rx-judge-warn {{
     color: #FBBF24;
     font-weight: 700;
-    font-size: 0.77rem;
-    min-width: 52px;
+    font-size: 0.76rem;
     text-align: right;
+    white-space: nowrap;
+    flex-shrink: 0;
 }}
 .rx-note-text {{
     font-size: 0.78rem;
@@ -1109,55 +1230,77 @@ details.rx-details[open] > summary svg {{
     flex-direction: column;
     gap: 9px;
     margin-bottom: 14px;
+    min-width: 0;
 }}
 .bc-kv-row {{
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) auto;
     align-items: baseline;
-    justify-content: space-between;
-    gap: 10px;
+    gap: 6px 8px;
     font-size: 0.81rem;
+    min-width: 0;
 }}
 .bc-kv-key {{
     color: #94A3B8;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: keep-all;
 }}
 .bc-kv-val {{
     color: #E2E8F0;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
 }}
 
 .recent-3col {{
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
+    gap: 8px;
     margin: 8px 0 16px 0;
+    min-width: 0;
+}}
+.recent-3col > div {{
+    min-width: 0;
 }}
 .recent-col-label {{
-    font-size: 0.75rem;
+    font-size: 0.74rem;
     color: #94A3B8;
     margin-bottom: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }}
 .recent-col-val {{
-    font-size: 1.38rem;
+    font-size: clamp(1.02rem, 3.2vw, 1.36rem);
     font-weight: 700;
     color: #F8FAFC;
     line-height: 1.2;
     font-variant-numeric: tabular-nums;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }}
 .recent-col-coral {{
     color: #FB7185 !important;
 }}
 
-/* 공통 카드 푸터 (초록 점 + 데이터 출처 캡션) */
+/* 공통 카드 푸터 (초록 점 + 데이터 출처 캡션 말줄임) */
 .bc-footer {{
     border-top: 1px solid rgba(255, 255, 255, 0.07);
     padding-top: 10px;
     margin-top: auto;
+    min-width: 0;
+    width: 100%;
 }}
 .bc-footer-hint {{
     font-size: 0.77rem;
     color: #94A3B8;
     margin-bottom: 6px;
+    overflow-wrap: anywhere;
+    word-break: keep-all;
 }}
 .bc-source-line {{
     display: flex;
@@ -1166,6 +1309,15 @@ details.rx-details[open] > summary svg {{
     font-size: 0.73rem;
     color: #64748B;
     line-height: 1.4;
+    min-width: 0;
+    width: 100%;
+}}
+.bc-source-line > span:last-child {{
+    min-width: 0;
+    flex: 1 1 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }}
 .ui-status-dot {{
     width: 6px;
@@ -1195,6 +1347,11 @@ details.rx-details[open] > summary svg {{
     display: flex;
     align-items: center;
     gap: 12px;
+    min-width: 0;
+    flex: 1 1 180px;
+}}
+.subpage-title-wrap > div:last-child {{
+    min-width: 0;
 }}
 .subpage-icon-box {{
     width: 38px;
@@ -1206,6 +1363,7 @@ details.rx-details[open] > summary svg {{
     align-items: center;
     justify-content: center;
     color: #F8FAFC;
+    flex-shrink: 0;
 }}
 .subpage-title {{
     font-size: 1.18rem;
@@ -1213,11 +1371,15 @@ details.rx-details[open] > summary svg {{
     color: #F8FAFC;
     margin: 0;
     letter-spacing: -0.02em;
+    overflow-wrap: anywhere;
+    word-break: keep-all;
 }}
 .subpage-sub {{
     font-size: 0.80rem;
     color: #94A3B8;
     margin: 2px 0 0 0;
+    overflow-wrap: anywhere;
+    word-break: keep-all;
 }}
 
 div[data-testid="stMetric"] {{
@@ -1292,27 +1454,30 @@ button[data-baseweb="tab"][aria-selected="true"] {{
     color: #F8FAFC !important;
 }}
 
-/* 태블릿·모바일 반응형: 하단 플로팅 바 없이 좌측 56px 고정 세로 레일 유지 */
+/* 태블릿·모바일 반응형: --rail-width 단일 변수 기반 본문 padding-left 강제 동기화 */
 @media (max-width: 768px) {{
     div[data-testid="stMainBlockContainer"],
     .block-container {{
         padding-top: 1.0rem !important;
-        padding-left: {tablet_left_pad} !important;
+        padding-left: calc(var(--rail-width) + 1.0rem) !important;
         padding-right: 1.0rem !important;
         padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
     }}
     .readiness-gauge-row {{
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }}
 }}
 
-/* 소형 모바일(480px 이하): 좌측 56px 고정 레일 유지 + 본문 패딩·대형 타이포그래피 가독성 최적화 */
+/* 소형 모바일(480px 이하): --rail-width 축소 동기화 + 카드·토글·판정표·SVG 클램핑 최적화 */
 @media (max-width: 480px) {{
+    :root {{
+        --rail-width: {rail_w_mobile};
+    }}
     div[data-testid="stMainBlockContainer"],
     .block-container {{
         padding-top: 0.85rem !important;
-        padding-left: {mobile_left_pad} !important;
-        padding-right: 11px !important;
+        padding-left: calc(var(--rail-width) + 10px) !important;
+        padding-right: 10px !important;
         padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
     }}
     .st-key-rail_nav_shell {{
@@ -1323,29 +1488,40 @@ button[data-baseweb="tab"][aria-selected="true"] {{
         gap: 9px !important;
     }}
     .rail-day-badge {{
-        width: 32px;
-        height: 34px;
+        width: 30px;
+        height: 32px;
         margin-bottom: 4px;
     }}
     .rail-day-num {{
-        font-size: 12.5px;
+        font-size: 12px;
     }}
     .st-key-rail_nav_shell button {{
-        width: 38px !important;
-        height: 38px !important;
-        min-width: 38px !important;
-        min-height: 38px !important;
+        width: 36px !important;
+        height: 36px !important;
+        min-width: 36px !important;
+        min-height: 36px !important;
+    }}
+    .st-key-workout_env_toggle,
+    .st-key-analysis_sub_toggle {{
+        max-width: 100% !important;
+    }}
+    .st-key-hero_unit_toggle button,
+    .st-key-hero_unit_toggle button div,
+    .st-key-hero_unit_toggle button p,
+    .st-key-hero_unit_toggle button span {{
+        font-size: 0.73rem !important;
+        padding: 0 4px !important;
     }}
     .hero-meta-date {{
-        font-size: 0.76rem;
+        font-size: 0.75rem;
     }}
     .hero-headline {{
-        font-size: 1.18rem !important;
+        font-size: 1.15rem !important;
         line-height: 1.34 !important;
     }}
     .hero-inline-summary {{
-        font-size: 0.77rem;
-        gap: 5px 7px;
+        font-size: 0.76rem;
+        gap: 4px 6px;
     }}
     .st-key-bento_card_1,
     .st-key-bento_card_2,
@@ -1354,28 +1530,41 @@ button[data-baseweb="tab"][aria-selected="true"] {{
     .glass-card,
     div[data-testid="stForm"],
     div[data-testid="stVerticalBlockBorderWrapper"] {{
-        padding: 16px 15px !important;
+        padding: 15px 14px !important;
         border-radius: 16px !important;
     }}
+    .donut-svg {{
+        max-width: 146px;
+    }}
     .bc-hero-num {{
-        font-size: 2.05rem;
+        font-size: 1.98rem;
     }}
     .rx-workout-title {{
-        font-size: 1.08rem;
+        font-size: 1.05rem;
     }}
     .recent-col-val {{
-        font-size: 1.15rem;
+        font-size: 1.04rem;
     }}
     .rx-judge-row {{
-        grid-template-columns: minmax(82px, 1fr) 1.2fr auto;
+        grid-template-columns: minmax(0, 1.15fr) auto auto;
         font-size: 0.74rem;
-        gap: 5px;
+        gap: 4px 6px;
+    }}
+    .rx-judge-range {{
+        display: block;
+        margin-left: 0;
+        font-size: 0.67rem;
+        line-height: 1.2;
+    }}
+    .bc-kv-row {{
+        font-size: 0.76rem;
+        gap: 4px 6px;
     }}
     .subpage-glass-header {{
-        padding: 14px 15px;
+        padding: 14px 14px;
     }}
     .subpage-title {{
-        font-size: 1.04rem;
+        font-size: 1.02rem;
     }}
 }}
 </style>
@@ -1794,7 +1983,7 @@ def build_readiness_donut_svg(score: int, arc_color: str = "#5CE65C") -> str:
     circumference = 2.0 * math.pi * radius
     dash_offset = circumference * (1.0 - (clamped / 100.0))
     return (
-        '<svg width="166" height="166" viewBox="0 0 176 176" xmlns="http://www.w3.org/2000/svg">'
+        '<svg class="donut-svg" viewBox="0 0 176 176" xmlns="http://www.w3.org/2000/svg">'
         "<defs>"
         '<filter id="donutGlow" x="-20%" y="-20%" width="140%" height="140%">'
         '<feDropShadow dx="0" dy="0" stdDeviation="3.5" flood-color="#5CE65C" flood-opacity="0.35"/>'
@@ -1926,7 +2115,7 @@ def build_workout_blocks_svg(segments: list[tuple[int, float]], total_min: int, 
         cursor_x += seg_w + gap
 
     return (
-        f'<svg viewBox="0 0 {width:.0f} 96" width="100%" height="96" xmlns="http://www.w3.org/2000/svg">'
+        f'<svg class="workout-blocks-svg" viewBox="0 0 {width:.0f} 96" xmlns="http://www.w3.org/2000/svg">'
         f'<line x1="0" y1="{ftp_line_y:.1f}" x2="{width:.0f}" y2="{ftp_line_y:.1f}" '
         'stroke="rgba(148, 163, 184, 0.35)" stroke-width="1" stroke-dasharray="3 3"/>'
         f"{''.join(rects)}"

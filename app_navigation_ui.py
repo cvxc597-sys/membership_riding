@@ -16,7 +16,7 @@ import streamlit as st
 
 import ui_components as uic
 
-UI_THEME_VERSION = "glassmorphism_v5"
+UI_THEME_VERSION = "glassmorphism_v6"
 logger = logging.getLogger(__name__)
 
 KST_TZ = timezone(timedelta(hours=9))
@@ -132,7 +132,8 @@ def render_bento_kpi_2x2(cards: list[dict[str, Any]]) -> None:
         )
 
     grid_html = (
-        "<div style='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:8px 0 16px 0;'>"
+        "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));"
+        "gap:12px;margin:8px 0 16px 0;width:100%;max-width:100%;box-sizing:border-box;'>"
         f"{''.join(card_html_parts)}"
         "</div>"
     )

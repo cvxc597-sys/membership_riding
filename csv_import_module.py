@@ -24,7 +24,7 @@ import streamlit as st
 
 import analytics_engine as ae
 
-UI_THEME_VERSION = "glassmorphism_v5"
+UI_THEME_VERSION = "glassmorphism_v6"
 
 if not hasattr(ae, "estimate_single_activity_tss") or not hasattr(ae, "estimate_if_and_tss_arrays"):
     ae = importlib.reload(ae)
