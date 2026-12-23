@@ -4,9 +4,15 @@
 !.streamlit/secrets.toml.example
 !.streamlit/config.toml
 
-# GCP 서비스 계정 키 등 민감 JSON 파일
+# GCP 서비스 계정 키 등 민감 JSON·환경변수·토큰 파일
 *.json
 *service*account*.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*token*.txt
 
 # Python 캐시 및 가상환경
 __pycache__/

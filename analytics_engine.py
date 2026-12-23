@@ -75,12 +75,29 @@ PEAK_COLUMN_CANDIDATES: dict[str, list[str]] = {
 def _safe_positive_float(value: Any, default: float) -> float:
     """양수 float으로 안전 변환하며, 결측/0 이하/파싱 실패 시 기본값을 반환한다."""
     try:
-        if value is None or str(value).strip() == "":
+        if value is None:
             return float(default)
-        parsed = float(value)
+        text = str(value).strip()
+        if not text or text.lower() in {"nan", "none", "null", "nat", "-"}:
+            return float(default)
+        parsed = float(text)
         return parsed if np.isfinite(parsed) and parsed > 0.0 else float(default)
     except (TypeError, ValueError):
         return float(default)
+
+
+def _safe_optional_positive_float(value: Any) -> float | None:
+    """유효한 양수(>0)면 float을 반환하고, 결측치(None, NaN, 빈 값, 0 이하)면 None을 반환한다."""
+    try:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text or text.lower() in {"nan", "none", "null", "nat", "-"}:
+            return None
+        parsed = float(text)
+        return parsed if np.isfinite(parsed) and parsed > 0.0 else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _normalize_single_local_datetime_text(val: Any) -> Any:
@@ -501,19 +518,203 @@ def extract_safe_user_profile(user: dict[str, Any] | None) -> dict[str, float]:
     ftp_w = _safe_positive_float(u.get("ftp_w"), DEFAULT_FTP_W)
     weight_kg = _safe_positive_float(u.get("weight_kg"), DEFAULT_WEIGHT_KG)
 
-    # goal_weight_kg -> target_weight_kg -> 기본 67.0kg (현재 체중과 같으면 목표 시뮬레이션 기본값 활용)
-    raw_goal_wt = u.get("goal_weight_kg")
+    # target_weight -> goal_weight_kg -> target_weight_kg -> 기본 67.0kg
+    explicit_tw = _safe_optional_positive_float(u.get("target_weight"))
+    explicit_tf = _safe_optional_positive_float(u.get("target_ftp"))
+
+    raw_goal_wt: Any = explicit_tw
+    if raw_goal_wt is None:
+        raw_goal_wt = u.get("goal_weight_kg")
     if raw_goal_wt is None or str(raw_goal_wt).strip() == "":
         raw_goal_wt = u.get("target_weight_kg")
     goal_weight_kg = _safe_positive_float(raw_goal_wt, DEFAULT_GOAL_WEIGHT_KG)
 
-    goal_w_per_kg = _safe_positive_float(u.get("goal_w_per_kg"), DEFAULT_GOAL_W_PER_KG)
+    target_ftp_w = explicit_tf if explicit_tf is not None else _safe_positive_float(u.get("goal_ftp_w"), ftp_w)
+
+    explicit_goal_wpk = _safe_optional_positive_float(u.get("goal_w_per_kg"))
+    if explicit_goal_wpk is not None:
+        goal_w_per_kg = explicit_goal_wpk
+    elif explicit_tw is not None and explicit_tf is not None and explicit_tw > 0.0:
+        goal_w_per_kg = explicit_tf / explicit_tw
+    else:
+        goal_w_per_kg = DEFAULT_GOAL_W_PER_KG
 
     return {
         "ftp_w": round(ftp_w, 1),
         "weight_kg": round(weight_kg, 1),
         "goal_weight_kg": round(goal_weight_kg, 1),
+        "target_ftp_w": round(target_ftp_w, 1),
         "goal_w_per_kg": round(goal_w_per_kg, 2),
+    }
+
+
+def calculate_goal_progress_summary(
+    current_weight: Any,
+    current_ftp: Any,
+    target_weight: Any = None,
+    target_ftp: Any = None,
+    start_weight: Any = None,
+    start_ftp: Any = None,
+) -> dict[str, Any]:
+    """현재 체중·FTP 대비 목표 체중·목표 FTP·목표 W/kg 달성률(%)과 남은 수치를 계산한다.
+
+    - 감량(start > target)과 증량(start < target) 방향을 모두 고려해 목표에 가까워질수록 진행률이 상승한다.
+    - 목표 미설정(None/NaN/빈 값/0 이하) 시 에러 없이 안내 메시지 상태를 반환한다.
+    """
+    cur_w = _safe_positive_float(current_weight, DEFAULT_WEIGHT_KG)
+    cur_f = _safe_positive_float(current_ftp, DEFAULT_FTP_W)
+    tgt_w = _safe_optional_positive_float(target_weight)
+    tgt_f = _safe_optional_positive_float(target_ftp)
+    st_w = _safe_optional_positive_float(start_weight)
+    st_f = _safe_optional_positive_float(start_ftp)
+
+    cur_wpk = cur_f / cur_w if cur_w > 0.0 else 0.0
+
+    if tgt_w is None or tgt_f is None:
+        return {
+            "has_goals": False,
+            "has_partial_goal": (tgt_w is not None) or (tgt_f is not None),
+            "message": "목표 체중과 FTP를 설정해보세요",
+            "current_weight_kg": round(cur_w, 1),
+            "current_ftp_w": round(cur_f, 1),
+            "current_wpk": round(cur_wpk, 2),
+            "target_weight_kg": round(tgt_w, 1) if tgt_w is not None else None,
+            "target_ftp_w": round(tgt_f, 1) if tgt_f is not None else None,
+            "target_wpk": None,
+            "weight_progress_pct": 0.0,
+            "ftp_progress_pct": 0.0,
+            "wpk_progress_pct": 0.0,
+            "weight_remaining_kg": None,
+            "ftp_remaining_w": None,
+            "wpk_remaining": None,
+            "weight_remaining_text": "-",
+            "ftp_remaining_text": "-",
+            "wpk_remaining_text": "-",
+            "weight_direction": "unset",
+            "weight_achieved": False,
+            "ftp_achieved": False,
+            "wpk_achieved": False,
+            "all_achieved": False,
+        }
+
+    tgt_wpk = tgt_f / tgt_w
+
+    # 1) 체중 목표 방향(감량 / 증량 / 유지) 및 진행률
+    if st_w is not None:
+        if st_w > tgt_w + 0.04:
+            w_dir = "loss"
+        elif st_w < tgt_w - 0.04:
+            w_dir = "gain"
+        else:
+            w_dir = "maintain"
+    else:
+        if cur_w > tgt_w + 0.04:
+            w_dir = "loss"
+        elif cur_w < tgt_w - 0.04:
+            w_dir = "gain"
+        else:
+            w_dir = "maintain"
+
+    if w_dir == "loss":
+        weight_achieved = cur_w <= tgt_w + 0.04
+        if weight_achieved:
+            w_pct = 100.0
+        elif st_w is not None and st_w > tgt_w + 0.04:
+            w_pct = float(np.clip(((st_w - cur_w) / (st_w - tgt_w)) * 100.0, 0.0, 100.0))
+        else:
+            w_pct = float(np.clip((tgt_w / cur_w) * 100.0, 0.0, 99.9))
+    elif w_dir == "gain":
+        weight_achieved = cur_w >= tgt_w - 0.04
+        if weight_achieved:
+            w_pct = 100.0
+        elif st_w is not None and st_w < tgt_w - 0.04:
+            w_pct = float(np.clip(((cur_w - st_w) / (tgt_w - st_w)) * 100.0, 0.0, 100.0))
+        else:
+            w_pct = float(np.clip((cur_w / tgt_w) * 100.0, 0.0, 99.9))
+    else:
+        weight_achieved = abs(cur_w - tgt_w) <= 0.04
+        if weight_achieved:
+            w_pct = 100.0
+        else:
+            w_pct = float(np.clip((min(cur_w, tgt_w) / max(cur_w, tgt_w)) * 100.0, 0.0, 99.9))
+
+    w_diff = round(tgt_w - cur_w, 1)
+    if weight_achieved:
+        if w_dir == "loss" and cur_w < tgt_w - 0.05:
+            w_rem_text = f"목표 달성 완료! ({cur_w - tgt_w:.1f}kg 초과 감량)"
+        elif w_dir == "gain" and cur_w > tgt_w + 0.05:
+            w_rem_text = f"목표 달성 완료! (+{cur_w - tgt_w:.1f}kg 초과 달성)"
+        else:
+            w_rem_text = "목표 달성 완료!"
+    else:
+        w_rem_text = f"목표까지 {w_diff:+.1f}kg"
+
+    # 2) FTP 목표 진행률
+    ftp_achieved = cur_f >= tgt_f - 0.05
+    if ftp_achieved:
+        f_pct = 100.0
+    elif st_f is not None and st_f < tgt_f - 0.05:
+        f_pct = float(np.clip(((cur_f - st_f) / (tgt_f - st_f)) * 100.0, 0.0, 100.0))
+    else:
+        f_pct = float(np.clip((cur_f / tgt_f) * 100.0, 0.0, 99.9))
+
+    f_diff = round(tgt_f - cur_f, 1)
+    if ftp_achieved:
+        over_w = round(cur_f - tgt_f, 1)
+        if over_w >= 0.5:
+            over_str = f"+{int(round(over_w))}W" if abs(over_w - round(over_w)) < 0.05 else f"+{over_w:.1f}W"
+            f_rem_text = f"목표 달성 완료! ({over_str} 초과 달성)"
+        else:
+            f_rem_text = "목표 달성 완료!"
+    else:
+        diff_str = f"{int(round(f_diff)):+d}W" if abs(f_diff - round(f_diff)) < 0.05 else f"{f_diff:+.1f}W"
+        f_rem_text = f"목표까지 {diff_str}"
+
+    # 3) 종합 W/kg 진행률
+    all_achieved = bool(weight_achieved and ftp_achieved)
+    wpk_achieved = bool(all_achieved or (cur_wpk >= tgt_wpk - 0.005))
+    st_wpk = (st_f / st_w) if (st_f is not None and st_w is not None and st_w > 0.0) else None
+    if wpk_achieved:
+        wpk_pct = 100.0
+    elif st_wpk is not None and st_wpk < tgt_wpk - 0.005:
+        wpk_pct = float(np.clip(((cur_wpk - st_wpk) / (tgt_wpk - st_wpk)) * 100.0, 0.0, 100.0))
+    else:
+        wpk_pct = float(np.clip((cur_wpk / tgt_wpk) * 100.0, 0.0, 99.9)) if tgt_wpk > 0.0 else 0.0
+
+    wpk_diff = round(tgt_wpk - cur_wpk, 2)
+    if wpk_achieved:
+        over_wpk = round(cur_wpk - tgt_wpk, 2)
+        if over_wpk >= 0.01:
+            wpk_rem_text = f"목표 달성 완료! (+{over_wpk:.2f} W/kg 초과 달성)"
+        else:
+            wpk_rem_text = "목표 달성 완료!"
+    else:
+        wpk_rem_text = f"목표까지 {wpk_diff:+.2f} W/kg"
+
+    return {
+        "has_goals": True,
+        "has_partial_goal": False,
+        "message": "모든 목표를 달성했습니다!" if all_achieved else "목표를 향해 진행 중입니다.",
+        "current_weight_kg": round(cur_w, 1),
+        "current_ftp_w": round(cur_f, 1),
+        "current_wpk": round(cur_wpk, 2),
+        "target_weight_kg": round(tgt_w, 1),
+        "target_ftp_w": round(tgt_f, 1),
+        "target_wpk": round(tgt_wpk, 2),
+        "weight_progress_pct": round(w_pct, 1),
+        "ftp_progress_pct": round(f_pct, 1),
+        "wpk_progress_pct": round(wpk_pct, 1),
+        "weight_remaining_kg": w_diff,
+        "ftp_remaining_w": f_diff,
+        "wpk_remaining": wpk_diff,
+        "weight_remaining_text": w_rem_text,
+        "ftp_remaining_text": f_rem_text,
+        "wpk_remaining_text": wpk_rem_text,
+        "weight_direction": w_dir,
+        "weight_achieved": weight_achieved,
+        "ftp_achieved": ftp_achieved,
+        "wpk_achieved": wpk_achieved,
+        "all_achieved": all_achieved,
     }
 
 

@@ -45,12 +45,15 @@ if (
     or not hasattr(ae, "estimate_if_and_tss_arrays")
     or not hasattr(ae, "estimate_single_activity_tss")
     or not hasattr(ae, "compute_elev_per_km")
+    or not hasattr(ae, "calculate_goal_progress_summary")
 ):
     ae = importlib.reload(ae)
 if (
     getattr(uic, "UI_THEME_VERSION", "") != UI_THEME_VERSION
     or not hasattr(uic, "compute_readiness_coaching_state")
     or not hasattr(uic, "inject_global_glass_css")
+    or not hasattr(uic, "render_goal_status_bento_card")
+    or not hasattr(uic, "build_metric_delta_kwargs")
 ):
     uic = importlib.reload(uic)
 if (
@@ -58,15 +61,23 @@ if (
     or not hasattr(_nav_mod, "render_icon_rail_nav")
     or "between_sim_and_zones_renderer" not in inspect.signature(_nav_mod.render_app_shell).parameters
 ):
-    _nav_mod = importlib.reload(_nav_mod)
+    _nav_mod = importlib.reload(
+        _nav_mod
+    )
 if getattr(_csv_mod, "UI_THEME_VERSION", "") != UI_THEME_VERSION or not hasattr(_csv_mod, "CSV_EXPANDER_LABEL"):
     _csv_mod = importlib.reload(_csv_mod)
-if getattr(_sim_mod, "UI_THEME_VERSION", "") != UI_THEME_VERSION or not hasattr(_sim_mod, "render_wkg_simulator"):
+if (
+    getattr(_sim_mod, "UI_THEME_VERSION", "") != UI_THEME_VERSION
+    or not hasattr(_sim_mod, "render_wkg_simulator")
+    or "default_goal_ftp" not in inspect.signature(_sim_mod.render_wkg_simulator).parameters
+):
     _sim_mod = importlib.reload(_sim_mod)
 
 render_app_shell = _nav_mod.render_app_shell
 render_csv_upload_panel = _csv_mod.render_csv_upload_panel
 render_wkg_simulator = _sim_mod.render_wkg_simulator
+build_metric_delta_kwargs = uic.build_metric_delta_kwargs
+build_static_metric_sub_kwargs = uic.build_static_metric_sub_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +93,7 @@ GOOGLE_SCOPES = [
 STRAVA_AUTH_URL = "https://www.strava.com/oauth/authorize"
 STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
 STRAVA_DEAUTHORIZE_URL = "https://www.strava.com/oauth/deauthorize"
+STRAVA_ATHLETE_URL = "https://www.strava.com/api/v3/athlete"
 STRAVA_ACTIVITIES_URL = "https://www.strava.com/api/v3/athlete/activities"
 TOKEN_REFRESH_BUFFER_SECONDS = 300  # 만료 5분 전 자동 갱신
 
@@ -95,9 +107,13 @@ WORKSHEET_SCHEMAS: dict[str, list[str]] = {
         "weight_kg",
         "role",
         "created_at",
-        "target_weight_kg",  # 기존 8열 시트와 하위 호환되는 확장 컬럼
+        "target_weight_kg",  # 기존 8열 시트와 하위 호환되는 레거시 확장 컬럼
         "status",  # 계정 상태 확장 컬럼 (미존재 시 기본값 active)
         "bike_weight_kg",  # 자전거 무게 확장 컬럼 (미존재 시 기본값 7.4)
+        "target_weight",  # 목표 체중 (kg)
+        "target_ftp",  # 목표 FTP (W)
+        "goal_start_weight",  # 목표 설정 시점 기준 체중 (kg)
+        "goal_start_ftp",  # 목표 설정 시점 기준 FTP (W)
     ],
     "tokens": [
         "user_id",
@@ -246,6 +262,25 @@ def _col_index_to_letter(col_idx: int) -> str:
     return result
 
 
+def _safe_update_worksheet_range(worksheet: Any, values: list[list[Any]], range_name: str, required_cols: int) -> None:
+    """그리드 열 개수 제한(exceeds grid limits) 발생 시 자동으로 열을 확장한 뒤 재시도한다."""
+    if hasattr(worksheet, "col_count") and hasattr(worksheet, "add_cols"):
+        try:
+            col_count = getattr(worksheet, "col_count", required_cols)
+            if isinstance(col_count, int) and col_count < required_cols:
+                worksheet.add_cols(required_cols - col_count)
+        except Exception:
+            pass
+    try:
+        worksheet.update(values=values, range_name=range_name)
+    except APIError as err:
+        if "exceeds grid limits" in str(err).lower() and hasattr(worksheet, "add_cols"):
+            worksheet.add_cols(max(4, required_cols))
+            worksheet.update(values=values, range_name=range_name)
+        else:
+            raise
+
+
 def ensure_worksheets(spreadsheet: Any) -> dict[str, Any]:
     """users, tokens, activities 3개 워크시트와 첫 행 헤더를 자동 초기화/하위호환 확장한다."""
     existing_map = {ws.title: ws for ws in spreadsheet.worksheets()}
@@ -264,18 +299,19 @@ def ensure_worksheets(spreadsheet: Any) -> dict[str, Any]:
         first_row = [str(cell).strip() for cell in ws.row_values(1)]
         if not first_row or all(cell == "" for cell in first_row):
             # 첫 행이 비어 있으면 전체 스키마 헤더 삽입
-            ws.update(values=[headers], range_name="A1")
+            _safe_update_worksheet_range(ws, values=[headers], range_name="A1", required_cols=len(headers))
         else:
-            # 기존 시트에 신규 확장 컬럼(예: target_weight_kg)이 누락된 경우 오른쪽 끝에 안전하게 추가
+            # 기존 시트에 신규 확장 컬럼(예: target_weight, target_ftp 등)이 누락된 경우 오른쪽 끝에 안전하게 추가
             missing_headers = [col for col in headers if col not in first_row]
             if missing_headers:
                 updated_headers = first_row + missing_headers
-                if hasattr(ws, "col_count") and hasattr(ws, "add_cols"):
-                    col_count = getattr(ws, "col_count", len(updated_headers))
-                    if isinstance(col_count, int) and col_count < len(updated_headers):
-                        ws.add_cols(len(updated_headers) - col_count)
                 end_col = _col_index_to_letter(len(updated_headers))
-                ws.update(values=[updated_headers], range_name=f"A1:{end_col}1")
+                _safe_update_worksheet_range(
+                    ws,
+                    values=[updated_headers],
+                    range_name=f"A1:{end_col}1",
+                    required_cols=len(updated_headers),
+                )
 
         worksheets[sheet_name] = ws
 
@@ -391,7 +427,16 @@ def _fetch_worksheet_df_uncached(worksheet: Any, expected_columns: list[str]) ->
     if not values or len(values) <= 1:
         return pd.DataFrame(columns=expected_columns)
 
-    raw_headers = [str(col).strip() for col in values[0]]
+    raw_headers_orig = [str(col).strip() for col in values[0]]
+    seen_headers: set[str] = set()
+    raw_headers: list[str] = []
+    for idx, col_name in enumerate(raw_headers_orig):
+        if not col_name or col_name in seen_headers:
+            raw_headers.append(f"_extra_col_{idx}")
+        else:
+            seen_headers.add(col_name)
+            raw_headers.append(col_name)
+
     rows = values[1:]
     normalized_rows: list[list[str]] = []
     header_len = len(raw_headers)
@@ -454,13 +499,23 @@ def _find_row_index_by_value(worksheet: Any, column_name: str, target_value: str
 
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
-    """문자열/결측치를 안전하게 float으로 변환한다."""
+    """문자열/결측치(None, NaN, 빈 값)를 안전하게 유한 float으로 변환한다."""
     try:
-        if value is None or str(value).strip() == "":
+        if value is None:
             return default
-        return float(value)
+        text = str(value).strip()
+        if not text or text.lower() in {"nan", "none", "null", "nat"}:
+            return default
+        parsed = float(text)
+        return parsed if np.isfinite(parsed) else default
     except (TypeError, ValueError):
         return default
+
+
+def _safe_optional_positive_float(value: Any) -> float | None:
+    """유효한 양수(>0) 셀 값은 float으로, 결측치(None/NaN/빈 문자열/0 이하)는 None으로 안전 변환한다."""
+    parsed = _safe_float(value, 0.0)
+    return parsed if parsed > 0.0 else None
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -478,32 +533,66 @@ def _safe_int(value: Any, default: int = 0) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _row_to_user_session(row: pd.Series) -> dict[str, Any]:
+def _row_to_user_session(row: pd.Series | dict[str, Any]) -> dict[str, Any]:
     """users 시트 행을 세션 저장용 사용자 딕셔너리(비밀번호 해시 제외)로 변환한다.
 
-    기존 행에 target_weight_kg 또는 bike_weight_kg 값이 비어 있으면 안전한 기본값을 사용한다.
+    기존 행에 target_weight, target_ftp, target_weight_kg, bike_weight_kg 등이 없거나 비어 있어도
+    KeyError·NaN·None 오류 없이 안전한 기본값을 사용한다.
     """
-    weight_kg = _safe_float(row.get("weight_kg"), 70.0)
-    raw_target_weight = _safe_float(row.get("target_weight_kg"), 0.0)
-    target_weight_kg = raw_target_weight if raw_target_weight > 0.0 else weight_kg
+    ftp_raw = _safe_optional_positive_float(row.get("ftp_w"))
+    ftp_w = round(ftp_raw, 1) if ftp_raw is not None else 200.0
 
-    raw_bike_weight = _safe_float(row.get("bike_weight_kg"), 0.0)
-    bike_weight_kg = round(raw_bike_weight, 1) if raw_bike_weight > 0.0 else 7.4
+    weight_raw = _safe_optional_positive_float(row.get("weight_kg"))
+    weight_kg = round(weight_raw, 1) if weight_raw is not None else 70.0
+
+    explicit_target_weight = _safe_optional_positive_float(row.get("target_weight"))
+    target_weight = round(explicit_target_weight, 1) if explicit_target_weight is not None else None
+
+    explicit_target_ftp = _safe_optional_positive_float(row.get("target_ftp"))
+    target_ftp = round(explicit_target_ftp, 1) if explicit_target_ftp is not None else None
+
+    raw_start_weight = _safe_optional_positive_float(row.get("goal_start_weight"))
+    goal_start_weight = round(raw_start_weight, 1) if raw_start_weight is not None else None
+
+    raw_start_ftp = _safe_optional_positive_float(row.get("goal_start_ftp"))
+    goal_start_ftp = round(raw_start_ftp, 1) if raw_start_ftp is not None else None
+
+    legacy_target_weight = _safe_optional_positive_float(row.get("target_weight_kg"))
+    if target_weight is not None:
+        target_weight_kg = target_weight
+    elif legacy_target_weight is not None:
+        target_weight_kg = round(legacy_target_weight, 1)
+    else:
+        target_weight_kg = weight_kg
+
+    raw_bike_weight = _safe_optional_positive_float(row.get("bike_weight_kg"))
+    bike_weight_kg = round(raw_bike_weight, 1) if raw_bike_weight is not None else 7.4
 
     raw_status = str(row.get("status", "")).strip().lower()
-    account_status = raw_status if raw_status and raw_status not in {"nan", "none"} else "active"
+    account_status = raw_status if raw_status and raw_status not in {"nan", "none", "null"} else "active"
+
+    raw_role = str(row.get("role", "")).strip()
+    role = raw_role if raw_role and raw_role.lower() not in {"nan", "none", "null"} else "member"
+
+    raw_created = str(row.get("created_at", "")).strip()
+    created_at = "" if raw_created.lower() in {"nan", "none", "null"} else raw_created
 
     return {
-        "user_id": str(row["user_id"]).strip(),
-        "username": str(row["username"]).strip(),
-        "nickname": str(row["nickname"]).strip(),
-        "ftp_w": _safe_float(row["ftp_w"], 200.0),
+        "user_id": str(row.get("user_id", "")).strip(),
+        "username": str(row.get("username", "")).strip(),
+        "nickname": str(row.get("nickname", "")).strip(),
+        "ftp_w": ftp_w,
         "weight_kg": weight_kg,
+        "target_weight": target_weight,
+        "target_ftp": target_ftp,
+        "goal_start_weight": goal_start_weight,
+        "goal_start_ftp": goal_start_ftp,
+        "has_goals": (target_weight is not None) and (target_ftp is not None),
         "target_weight_kg": target_weight_kg,
         "bike_weight_kg": bike_weight_kg,
-        "role": str(row["role"]).strip() or "member",
+        "role": role,
         "status": account_status,
-        "created_at": str(row["created_at"]).strip(),
+        "created_at": created_at,
     }
 
 
@@ -526,11 +615,15 @@ def register_user(
     ftp_w: float,
     weight_kg: float,
     target_weight_kg: float | None = None,
+    target_weight: float | None = None,
+    target_ftp: float | None = None,
 ) -> tuple[bool, str, dict[str, Any] | None]:
     """초대 코드 없이 신규 회원을 즉시 등록한다."""
     clean_username = username.strip().lower()
     clean_nickname = nickname.strip()
     actual_target_weight = float(target_weight_kg) if target_weight_kg and float(target_weight_kg) > 0 else float(weight_kg)
+    explicit_tw = _safe_optional_positive_float(target_weight)
+    explicit_tf = _safe_optional_positive_float(target_ftp)
 
     if not re.fullmatch(r"[a-z0-9_.-]{3,30}", clean_username):
         return False, "아이디는 3~30자의 영문 소문자, 숫자, `_`, `.`, `-`만 사용할 수 있습니다.", None
@@ -552,6 +645,9 @@ def register_user(
     created_at = datetime.now(timezone.utc).isoformat()
     role = "member"
 
+    rounded_tw = round(explicit_tw, 1) if explicit_tw is not None else None
+    rounded_tf = round(explicit_tf, 1) if explicit_tf is not None else None
+
     # 시트의 현재 헤더 순서에 맞춰 안전하게 행 구성 (하위 호환 보장)
     sheet_headers = [str(h).strip() for h in users_ws.row_values(1)] or list(WORKSHEET_SCHEMAS["users"])
     row_map: dict[str, Any] = {
@@ -563,9 +659,13 @@ def register_user(
         "weight_kg": round(float(weight_kg), 1),
         "role": role,
         "created_at": created_at,
-        "target_weight_kg": round(actual_target_weight, 1),
+        "target_weight_kg": rounded_tw if rounded_tw is not None else round(actual_target_weight, 1),
         "status": "active",
         "bike_weight_kg": 7.4,
+        "target_weight": rounded_tw if rounded_tw is not None else "",
+        "target_ftp": rounded_tf if rounded_tf is not None else "",
+        "goal_start_weight": round(float(weight_kg), 1) if rounded_tw is not None else "",
+        "goal_start_ftp": round(float(ftp_w), 1) if rounded_tf is not None else "",
     }
     new_row = [row_map.get(col, "") for col in sheet_headers]
     users_ws.append_row(new_row, value_input_option="USER_ENTERED")
@@ -578,7 +678,12 @@ def register_user(
         "nickname": clean_nickname,
         "ftp_w": round(float(ftp_w), 1),
         "weight_kg": round(float(weight_kg), 1),
-        "target_weight_kg": round(actual_target_weight, 1),
+        "target_weight": rounded_tw,
+        "target_ftp": rounded_tf,
+        "goal_start_weight": round(float(weight_kg), 1) if rounded_tw is not None else None,
+        "goal_start_ftp": round(float(ftp_w), 1) if rounded_tf is not None else None,
+        "has_goals": (rounded_tw is not None) and (rounded_tf is not None),
+        "target_weight_kg": rounded_tw if rounded_tw is not None else round(actual_target_weight, 1),
         "bike_weight_kg": 7.4,
         "role": role,
         "status": "active",
@@ -608,23 +713,52 @@ def authenticate_user(users_ws: Any, username: str, password: str) -> tuple[bool
     return True, "로그인되었습니다.", _row_to_user_session(user_row)
 
 
-def _safe_update_worksheet_range(worksheet: Any, values: list[list[Any]], range_name: str, required_cols: int) -> None:
-    """그리드 열 개수 제한(exceeds grid limits) 발생 시 자동으로 열을 확장한 뒤 재시도한다."""
-    if hasattr(worksheet, "col_count") and hasattr(worksheet, "add_cols"):
-        try:
-            col_count = getattr(worksheet, "col_count", required_cols)
-            if isinstance(col_count, int) and col_count < required_cols:
-                worksheet.add_cols(required_cols - col_count)
-        except Exception:
-            pass
-    try:
-        worksheet.update(values=values, range_name=range_name)
-    except APIError as err:
-        if "exceeds grid limits" in str(err).lower() and hasattr(worksheet, "add_cols"):
-            worksheet.add_cols(max(4, required_cols))
-            worksheet.update(values=values, range_name=range_name)
-        else:
-            raise
+def _ensure_user_sheet_columns(
+    users_ws: Any,
+    sheet_headers: list[str],
+    required_cols: list[str],
+) -> list[str]:
+    """users 시트 첫 행에 누락된 확장 컬럼이 있으면 오른쪽 끝에 안전하게 보정 추가한다."""
+    updated_headers = list(sheet_headers)
+    header_changed = False
+    for req_col in required_cols:
+        if req_col not in updated_headers:
+            updated_headers.append(req_col)
+            header_changed = True
+    if header_changed:
+        header_end_col = _col_index_to_letter(len(updated_headers))
+        _safe_update_worksheet_range(
+            users_ws,
+            values=[updated_headers],
+            range_name=f"A1:{header_end_col}1",
+            required_cols=len(updated_headers),
+        )
+    return updated_headers
+
+
+def _find_matching_user_rows(
+    all_values: list[list[str]],
+    sheet_headers: list[str],
+    clean_uid: str,
+    clean_uname: str,
+) -> list[int]:
+    """users 시트 전체 값에서 user_id(우선) 또는 username(폴백)과 일치하는 1-based 행 번호들을 반환한다."""
+    uid_col_pos = sheet_headers.index("user_id") if "user_id" in sheet_headers else -1
+    uname_col_pos = sheet_headers.index("username") if "username" in sheet_headers else -1
+
+    matched_row_indices: list[int] = []
+    if clean_uid and uid_col_pos >= 0:
+        for r_idx, raw_row in enumerate(all_values[1:], start=2):
+            cell_uid = str(raw_row[uid_col_pos]).strip() if uid_col_pos < len(raw_row) else ""
+            if cell_uid == clean_uid:
+                matched_row_indices.append(r_idx)
+
+    if not matched_row_indices and clean_uname and uname_col_pos >= 0:
+        for r_idx, raw_row in enumerate(all_values[1:], start=2):
+            cell_uname = str(raw_row[uname_col_pos]).strip().lower() if uname_col_pos < len(raw_row) else ""
+            if cell_uname == clean_uname:
+                matched_row_indices.append(r_idx)
+    return matched_row_indices
 
 
 def update_user_profile(
@@ -636,20 +770,25 @@ def update_user_profile(
     target_weight_kg: float | None = None,
     bike_weight_kg: float | None = None,
     username: str | None = None,
+    target_weight: float | None = None,
+    target_ftp: float | None = None,
+    preserve_existing_goals: bool = False,
 ) -> tuple[bool, str, dict[str, Any] | None]:
-    """로그인 본인(user_id)의 닉네임·FTP·체중·목표 체중·자전거 무게를 Google Sheets에 영구 저장하고 검증한다."""
+    """로그인 본인(user_id)의 닉네임·현재 FTP·현재 체중·자전거 무게(및 선택적 목표값)를 Google Sheets에 저장한다."""
     clean_nickname = str(nickname or "").strip()
-    actual_target_weight = (
-        float(target_weight_kg) if target_weight_kg and float(target_weight_kg) > 0 else float(weight_kg)
-    )
     actual_bike_weight = (
         float(bike_weight_kg) if bike_weight_kg and float(bike_weight_kg) > 0 else 7.4
     )
+    explicit_tw = _safe_optional_positive_float(target_weight)
+    explicit_tf = _safe_optional_positive_float(target_ftp)
+    explicit_legacy_tw = _safe_optional_positive_float(target_weight_kg)
 
     if not clean_nickname:
         return False, "닉네임을 입력해 주세요.", None
-    if ftp_w <= 0 or weight_kg <= 0 or actual_target_weight <= 0 or actual_bike_weight <= 0:
-        return False, "FTP(W), 체중(kg), 목표 체중(kg), 자전거 무게(kg)는 모두 0보다 큰 값이어야 합니다.", None
+    if ftp_w <= 0 or weight_kg <= 0 or actual_bike_weight <= 0:
+        return False, "FTP(W), 체중(kg), 자전거 무게(kg)는 모두 0보다 큰 값이어야 합니다.", None
+    if target_weight_kg is not None and float(target_weight_kg) <= 0:
+        return False, "목표 체중(kg)은 0보다 큰 값이어야 합니다.", None
 
     clean_uid = str(user_id or "").strip()
     clean_uname = str(username or "").strip().lower()
@@ -659,63 +798,68 @@ def update_user_profile(
         if not all_values or len(all_values) <= 1:
             return False, "회원 DB(users 시트)에서 사용자 행을 찾을 수 없습니다.", None
 
-        sheet_headers = [str(h).strip() for h in all_values[0]]
-        # 빈 헤더 셀 보정 및 필수 프로필 확장 컬럼 자동 추가
-        required_profile_cols = ["nickname", "ftp_w", "weight_kg", "target_weight_kg", "bike_weight_kg"]
-        header_changed = False
-        for req_col in required_profile_cols:
-            if req_col not in sheet_headers:
-                sheet_headers.append(req_col)
-                header_changed = True
+        required_profile_cols = [
+            "nickname",
+            "ftp_w",
+            "weight_kg",
+            "target_weight_kg",
+            "bike_weight_kg",
+            "target_weight",
+            "target_ftp",
+            "goal_start_weight",
+            "goal_start_ftp",
+        ]
+        sheet_headers = _ensure_user_sheet_columns(
+            users_ws,
+            [str(h).strip() for h in all_values[0]],
+            required_profile_cols,
+        )
 
-        if header_changed:
-            header_end_col = _col_index_to_letter(len(sheet_headers))
-            _safe_update_worksheet_range(
-                users_ws,
-                values=[sheet_headers],
-                range_name=f"A1:{header_end_col}1",
-                required_cols=len(sheet_headers),
-            )
-
-        uid_col_pos = sheet_headers.index("user_id") if "user_id" in sheet_headers else -1
-        uname_col_pos = sheet_headers.index("username") if "username" in sheet_headers else -1
-
-        matched_row_indices: list[int] = []
-        if clean_uid and uid_col_pos >= 0:
-            for r_idx, raw_row in enumerate(all_values[1:], start=2):
-                cell_uid = str(raw_row[uid_col_pos]).strip() if uid_col_pos < len(raw_row) else ""
-                if cell_uid == clean_uid:
-                    matched_row_indices.append(r_idx)
-
-        # 레거시 시트에서 user_id 매칭이 안 된 경우 username으로 폴백 탐색
-        if not matched_row_indices and clean_uname and uname_col_pos >= 0:
-            for r_idx, raw_row in enumerate(all_values[1:], start=2):
-                cell_uname = str(raw_row[uname_col_pos]).strip().lower() if uname_col_pos < len(raw_row) else ""
-                if cell_uname == clean_uname:
-                    matched_row_indices.append(r_idx)
-
+        matched_row_indices = _find_matching_user_rows(all_values, sheet_headers, clean_uid, clean_uname)
         if not matched_row_indices:
             return False, "회원 정보를 시트에서 찾을 수 없습니다. 다시 로그인한 뒤 시도해 주세요.", None
 
         rounded_ftp = round(float(ftp_w), 1)
         rounded_weight = round(float(weight_kg), 1)
-        rounded_target_weight = round(float(actual_target_weight), 1)
         rounded_bike_weight = round(float(actual_bike_weight), 1)
         end_col = _col_index_to_letter(len(sheet_headers))
 
-        # 일치하는 본인 행(중복 행이 있을 경우 모두)을 실제 Google Sheets에 덮어쓰기
         for r_idx in matched_row_indices:
             existing_row = list(all_values[r_idx - 1])
             if len(existing_row) < len(sheet_headers):
                 existing_row = existing_row + [""] * (len(sheet_headers) - len(existing_row))
             row_dict = {col: existing_row[i] for i, col in enumerate(sheet_headers) if col}
+            prev_row_weight = _safe_optional_positive_float(row_dict.get("weight_kg")) or rounded_weight
+            prev_row_ftp = _safe_optional_positive_float(row_dict.get("ftp_w")) or rounded_ftp
+            prev_tw = _safe_optional_positive_float(row_dict.get("target_weight"))
+            prev_tf = _safe_optional_positive_float(row_dict.get("target_ftp"))
+
             if clean_uid:
                 row_dict["user_id"] = clean_uid
             row_dict["nickname"] = clean_nickname
             row_dict["ftp_w"] = rounded_ftp
             row_dict["weight_kg"] = rounded_weight
-            row_dict["target_weight_kg"] = rounded_target_weight
             row_dict["bike_weight_kg"] = rounded_bike_weight
+
+            if explicit_tw is not None:
+                rtw = round(explicit_tw, 1)
+                if prev_tw is None or abs(prev_tw - rtw) > 0.04 or not _safe_optional_positive_float(row_dict.get("goal_start_weight")):
+                    row_dict["goal_start_weight"] = round(prev_row_weight, 1)
+                row_dict["target_weight"] = rtw
+                row_dict["target_weight_kg"] = rtw
+            elif not preserve_existing_goals and explicit_legacy_tw is not None:
+                row_dict["target_weight_kg"] = round(explicit_legacy_tw, 1)
+            elif prev_tw is not None:
+                row_dict["target_weight_kg"] = round(prev_tw, 1)
+            elif not _safe_optional_positive_float(row_dict.get("target_weight_kg")):
+                row_dict["target_weight_kg"] = rounded_weight
+
+            if explicit_tf is not None:
+                rtf = round(explicit_tf, 1)
+                if prev_tf is None or abs(prev_tf - rtf) > 0.09 or not _safe_optional_positive_float(row_dict.get("goal_start_ftp")):
+                    row_dict["goal_start_ftp"] = round(prev_row_ftp, 1)
+                row_dict["target_ftp"] = rtf
+
             if not str(row_dict.get("role", "")).strip():
                 row_dict["role"] = "member"
             if "status" in sheet_headers and not str(row_dict.get("status", "")).strip():
@@ -729,11 +873,9 @@ def update_user_profile(
                 required_cols=len(sheet_headers),
             )
 
-        # 모든 @st.cache_data 캐시 즉시 초기화
         st.cache_data.clear()
         clear_sheets_cache()
 
-        # Read-after-Write 검증: 실제 Google Sheets 원본을 캐시 없이 다시 읽어 DB 저장 성공 확인
         fresh_users_df = read_worksheet_df(users_ws, WORKSHEET_SCHEMAS["users"], use_cache=False)
         verified_user = _sync_session_user_from_df(fresh_users_df, clean_uid)
         if verified_user is None and clean_uname and not fresh_users_df.empty:
@@ -749,7 +891,6 @@ def update_user_profile(
         if (
             abs(float(verified_user["ftp_w"]) - rounded_ftp) > 0.11
             or abs(float(verified_user["weight_kg"]) - rounded_weight) > 0.11
-            or abs(float(verified_user["target_weight_kg"]) - rounded_target_weight) > 0.11
             or abs(float(verified_user["bike_weight_kg"]) - rounded_bike_weight) > 0.11
             or str(verified_user["nickname"]).strip() != clean_nickname
         ):
@@ -760,6 +901,113 @@ def update_user_profile(
         logger.exception("Failed to update user profile in Google Sheets | user_id=%s", clean_uid)
         friendly_err = _format_friendly_operational_error(exc)
         return False, f"프로필 DB 저장 중 오류가 발생했습니다: {friendly_err}", None
+
+
+def update_user_goals(
+    users_ws: Any,
+    user_id: str,
+    target_weight: float,
+    target_ftp: float,
+    username: str | None = None,
+) -> tuple[bool, str, dict[str, Any] | None]:
+    """로그인 본인(user_id)의 목표 체중(target_weight)과 목표 FTP(target_ftp)를 Google Sheets에 영구 저장한다."""
+    parsed_tw = _safe_optional_positive_float(target_weight)
+    parsed_tf = _safe_optional_positive_float(target_ftp)
+    if parsed_tw is None or parsed_tf is None:
+        return False, "목표 체중(kg)과 목표 FTP(W)는 모두 0보다 큰 값이어야 합니다.", None
+
+    rounded_tw = round(float(parsed_tw), 1)
+    rounded_tf = round(float(parsed_tf), 1)
+    clean_uid = str(user_id or "").strip()
+    clean_uname = str(username or "").strip().lower()
+
+    try:
+        all_values = users_ws.get_all_values()
+        if not all_values or len(all_values) <= 1:
+            return False, "회원 DB(users 시트)에서 사용자 행을 찾을 수 없습니다.", None
+
+        required_goal_cols = [
+            "target_weight",
+            "target_ftp",
+            "target_weight_kg",
+            "goal_start_weight",
+            "goal_start_ftp",
+        ]
+        sheet_headers = _ensure_user_sheet_columns(
+            users_ws,
+            [str(h).strip() for h in all_values[0]],
+            required_goal_cols,
+        )
+
+        matched_row_indices = _find_matching_user_rows(all_values, sheet_headers, clean_uid, clean_uname)
+        if not matched_row_indices:
+            return False, "회원 정보를 시트에서 찾을 수 없습니다. 다시 로그인한 뒤 시도해 주세요.", None
+
+        end_col = _col_index_to_letter(len(sheet_headers))
+        for r_idx in matched_row_indices:
+            existing_row = list(all_values[r_idx - 1])
+            if len(existing_row) < len(sheet_headers):
+                existing_row = existing_row + [""] * (len(sheet_headers) - len(existing_row))
+            row_dict = {col: existing_row[i] for i, col in enumerate(sheet_headers) if col}
+
+            cur_weight = _safe_optional_positive_float(row_dict.get("weight_kg")) or 70.0
+            cur_ftp = _safe_optional_positive_float(row_dict.get("ftp_w")) or 200.0
+            prev_tw = _safe_optional_positive_float(row_dict.get("target_weight"))
+            prev_tf = _safe_optional_positive_float(row_dict.get("target_ftp"))
+            prev_start_w = _safe_optional_positive_float(row_dict.get("goal_start_weight"))
+            prev_start_f = _safe_optional_positive_float(row_dict.get("goal_start_ftp"))
+
+            # 목표값이 새로 설정되거나 변경된 경우 현재 체중·FTP를 진행률 기준점(시작값)으로 기록
+            if prev_tw is None or abs(prev_tw - rounded_tw) > 0.04 or prev_start_w is None:
+                row_dict["goal_start_weight"] = round(cur_weight, 1)
+            if prev_tf is None or abs(prev_tf - rounded_tf) > 0.09 or prev_start_f is None:
+                row_dict["goal_start_ftp"] = round(cur_ftp, 1)
+
+            row_dict["target_weight"] = rounded_tw
+            row_dict["target_ftp"] = rounded_tf
+            row_dict["target_weight_kg"] = rounded_tw
+
+            updated_row = [row_dict.get(col, "") for col in sheet_headers]
+            _safe_update_worksheet_range(
+                users_ws,
+                values=[updated_row],
+                range_name=f"A{r_idx}:{end_col}{r_idx}",
+                required_cols=len(sheet_headers),
+            )
+
+        st.cache_data.clear()
+        clear_sheets_cache()
+
+        fresh_users_df = read_worksheet_df(users_ws, WORKSHEET_SCHEMAS["users"], use_cache=False)
+        verified_user = _sync_session_user_from_df(fresh_users_df, clean_uid)
+        if verified_user is None and clean_uname and not fresh_users_df.empty:
+            uname_match = fresh_users_df[
+                fresh_users_df["username"].astype(str).str.strip().str.lower() == clean_uname
+            ]
+            if not uname_match.empty:
+                verified_user = _row_to_user_session(uname_match.iloc[0])
+
+        if verified_user is None:
+            return False, "목표 저장 후 DB 재조회 검증에 실패했습니다. 시트 권한을 확인해 주세요.", None
+
+        if (
+            verified_user.get("target_weight") is None
+            or verified_user.get("target_ftp") is None
+            or abs(float(verified_user["target_weight"]) - rounded_tw) > 0.11
+            or abs(float(verified_user["target_ftp"]) - rounded_tf) > 0.11
+        ):
+            return False, "Google Sheets에 목표 체중·목표 FTP가 정상 반영되지 않았습니다.", None
+
+        target_wpk = rounded_tf / rounded_tw
+        return (
+            True,
+            f"목표가 저장되었습니다. (목표 체중 {rounded_tw:.1f}kg · 목표 FTP {rounded_tf:.0f}W · {target_wpk:.2f} W/kg)",
+            verified_user,
+        )
+    except Exception as exc:
+        logger.exception("Failed to update user goals in Google Sheets | user_id=%s", clean_uid)
+        friendly_err = _format_friendly_operational_error(exc)
+        return False, f"목표 DB 저장 중 오류가 발생했습니다: {friendly_err}", None
 
 
 # ---------------------------------------------------------------------------
@@ -1477,8 +1725,10 @@ def sync_strava_activities(
     client_secret: str,
     max_pages: int = 5,
     per_page: int = 100,
-) -> dict[str, int]:
-    """Strava API에서 로그인 본인의 신규 라이딩 활동만 중복 제거 후 activities 시트에 추가한다."""
+    users_ws: Any | None = None,
+    sync_athlete_profile: bool = False,
+) -> dict[str, Any]:
+    """Strava API에서 로그인 본인의 신규 라이딩 활동(및 선택적 선수 체중·FTP)을 동기화한다."""
     token_record = get_valid_access_token(
         tokens_ws=tokens_ws,
         user_id=user_id,
@@ -1504,6 +1754,35 @@ def sync_strava_activities(
     fetched_count = 0
     skipped_duplicate = 0
     skipped_non_ride = 0
+    profile_updated = False
+
+    if sync_athlete_profile and users_ws is not None:
+        try:
+            athlete_resp = requests.get(STRAVA_ATHLETE_URL, headers=headers, timeout=15)
+            if athlete_resp.ok:
+                payload = athlete_resp.json()
+                athlete_data = payload if isinstance(payload, dict) else {}
+                strava_weight = _safe_optional_positive_float(athlete_data.get("weight"))
+                strava_ftp = _safe_optional_positive_float(athlete_data.get("ftp"))
+                if strava_weight is not None or strava_ftp is not None:
+                    cur_user = get_user_by_id(users_ws, uid) or st.session_state.get("user") or {}
+                    new_w = strava_weight if strava_weight is not None else float(cur_user.get("weight_kg") or 70.0)
+                    new_f = strava_ftp if strava_ftp is not None else float(cur_user.get("ftp_w") or 200.0)
+                    ok_prof, _, updated_u = update_user_profile(
+                        users_ws=users_ws,
+                        user_id=uid,
+                        nickname=str(cur_user.get("nickname") or cur_user.get("username") or "라이더"),
+                        ftp_w=new_f,
+                        weight_kg=new_w,
+                        bike_weight_kg=float(cur_user.get("bike_weight_kg") or 7.4),
+                        username=str(cur_user.get("username") or ""),
+                        preserve_existing_goals=True,
+                    )
+                    if ok_prof and updated_u:
+                        st.session_state["user"] = updated_u
+                        profile_updated = True
+        except Exception:
+            logger.debug("Optional Strava athlete profile sync skipped | user_id=%s", uid)
 
     for page in range(1, max_pages + 1):
         resp = requests.get(
@@ -1557,13 +1836,14 @@ def sync_strava_activities(
 
     if new_rows:
         activities_ws.append_rows(new_rows, value_input_option="USER_ENTERED")
-        clear_sheets_cache()
+    clear_sheets_cache()
 
     return {
         "fetched": fetched_count,
         "added": len(new_rows),
         "skipped_duplicate": skipped_duplicate,
         "skipped_non_ride": skipped_non_ride,
+        "profile_updated": profile_updated,
     }
 
 
@@ -2489,6 +2769,81 @@ def _render_auth_page(users_ws: Any) -> None:
     _render_privacy_and_strava_footer()
 
 
+def _sync_derived_goal_session_state(updated_user: dict[str, Any]) -> None:
+    """목표·프로필 저장 시 시뮬레이터 및 훈련 처방 뷰의 파생 session_state를 즉시 동기화한다."""
+    st.session_state["user"] = updated_user
+    st.session_state["bike_weight_kg"] = float(updated_user.get("bike_weight_kg", 7.4))
+
+    eff_tw = _safe_optional_positive_float(updated_user.get("target_weight")) or float(
+        updated_user.get("target_weight_kg") or updated_user.get("weight_kg") or 67.0
+    )
+    eff_tf = _safe_optional_positive_float(updated_user.get("target_ftp")) or float(
+        updated_user.get("ftp_w") or 225.0
+    )
+    st.session_state["sim_target_weight"] = round(float(np.clip(eff_tw, 40.0, 120.0)), 1)
+    st.session_state["sim_target_ftp"] = int(round(float(np.clip(eff_tf, 80.0, 450.0))))
+    st.session_state["zones_goal_weight"] = round(float(np.clip(eff_tw, 35.0, 160.0)), 1)
+    if _safe_optional_positive_float(updated_user.get("target_weight")) and _safe_optional_positive_float(
+        updated_user.get("target_ftp")
+    ):
+        derived_wpk = float(updated_user["target_ftp"]) / float(updated_user["target_weight"])
+        st.session_state["zones_goal_wpk"] = round(float(np.clip(derived_wpk, 1.50, 7.00)), 2)
+    st.session_state.pop("cached_weak_domains", None)
+
+
+def _render_goal_setting_form(
+    users_ws: Any,
+    user: dict[str, Any],
+    form_key: str,
+) -> None:
+    """사용자의 목표 체중(target_weight)과 목표 FTP(target_ftp)를 입력·저장하는 UI 폼을 렌더링한다."""
+    u_dict = user if isinstance(user, dict) else {}
+    cur_weight = _safe_optional_positive_float(u_dict.get("weight_kg")) or 70.0
+    cur_ftp = _safe_optional_positive_float(u_dict.get("ftp_w")) or 225.0
+    cur_wpk = cur_ftp / cur_weight if cur_weight > 0 else 0.0
+
+    saved_tw = _safe_optional_positive_float(u_dict.get("target_weight"))
+    saved_tf = _safe_optional_positive_float(u_dict.get("target_ftp"))
+    default_tw = saved_tw if saved_tw is not None else cur_weight
+    default_tf = saved_tf if saved_tf is not None else cur_ftp
+
+    st.caption(f"현재 기준: 체중 **{cur_weight:.1f}kg** · FTP **{cur_ftp:.0f}W** (**{cur_wpk:.2f} W/kg**)")
+    with st.form(form_key):
+        g_col1, g_col2 = st.columns(2)
+        with g_col1:
+            input_target_weight = st.number_input(
+                "목표 체중 (kg)",
+                min_value=30.0,
+                max_value=180.0,
+                value=float(np.clip(default_tw, 30.0, 180.0)),
+                step=0.1,
+            )
+        with g_col2:
+            input_target_ftp = st.number_input(
+                "목표 FTP (W)",
+                min_value=50.0,
+                max_value=600.0,
+                value=float(np.clip(default_tf, 50.0, 600.0)),
+                step=1.0,
+            )
+        if st.form_submit_button("목표 체중 · FTP 저장", width="stretch", type="primary"):
+            ok, msg, updated_user = update_user_goals(
+                users_ws=users_ws,
+                user_id=str(u_dict.get("user_id", "")),
+                target_weight=float(input_target_weight),
+                target_ftp=float(input_target_ftp),
+                username=str(u_dict.get("username", "")),
+            )
+            if ok and updated_user:
+                st.cache_data.clear()
+                clear_sheets_cache()
+                _sync_derived_goal_session_state(updated_user)
+                st.session_state["flash_success"] = msg
+                st.rerun()
+            else:
+                st.error(msg)
+
+
 def _render_profile_editor_form(
     users_ws: Any,
     user: dict[str, Any],
@@ -2497,28 +2852,27 @@ def _render_profile_editor_form(
     bike_weight_kg: float,
     form_key: str,
 ) -> None:
-    """신체/FTP/목표 체중/자전거 무게 수정 폼을 렌더링하고 저장한다."""
+    """현재 신체/FTP/자전거 무게 수정 폼을 렌더링하고 저장한다(저장된 목표 체중·FTP는 안전 보존)."""
+    _ = current_target_weight  # 하위 호환 시그니처 유지
     u_dict = user if isinstance(user, dict) else {}
     cur_nick = str(u_dict.get("nickname") or u_dict.get("username") or "라이더")
-    cur_ftp_val = _safe_float(u_dict.get("ftp_w"), 225.0)
-    if cur_ftp_val <= 0.0:
-        cur_ftp_val = 225.0
+    cur_ftp_val = _safe_optional_positive_float(u_dict.get("ftp_w")) or 225.0
     with st.form(form_key):
         edit_nickname = st.text_input("닉네임", value=cur_nick)
         col1, col2 = st.columns(2)
         with col1:
             edit_ftp = st.number_input(
-                "FTP (W)",
+                "현재 FTP (W)",
                 min_value=50.0,
                 max_value=600.0,
                 value=float(np.clip(cur_ftp_val, 50.0, 600.0)),
-                step=5.0,
+                step=1.0,
             )
-            edit_target_weight = st.number_input(
-                "목표 체중 (kg)",
-                min_value=30.0,
-                max_value=180.0,
-                value=float(current_target_weight),
+            edit_bike_weight = st.number_input(
+                "자전거 무게 (kg)",
+                min_value=4.0,
+                max_value=25.0,
+                value=float(np.clip(bike_weight_kg, 4.0, 25.0)),
                 step=0.1,
             )
         with col2:
@@ -2526,14 +2880,7 @@ def _render_profile_editor_form(
                 "현재 체중 (kg)",
                 min_value=30.0,
                 max_value=180.0,
-                value=float(current_weight),
-                step=0.1,
-            )
-            edit_bike_weight = st.number_input(
-                "자전거 무게 (kg)",
-                min_value=4.0,
-                max_value=25.0,
-                value=float(bike_weight_kg),
+                value=float(np.clip(current_weight, 30.0, 180.0)),
                 step=0.1,
             )
         if st.form_submit_button("프로필 저장", width="stretch", type="primary"):
@@ -2544,9 +2891,9 @@ def _render_profile_editor_form(
                     nickname=edit_nickname,
                     ftp_w=float(edit_ftp),
                     weight_kg=float(edit_weight),
-                    target_weight_kg=float(edit_target_weight),
                     bike_weight_kg=float(edit_bike_weight),
                     username=str(u_dict.get("username", "")),
+                    preserve_existing_goals=True,
                 )
             except Exception as exc:
                 ok = False
@@ -2556,13 +2903,7 @@ def _render_profile_editor_form(
             if ok and updated_user:
                 st.cache_data.clear()
                 clear_sheets_cache()
-                st.session_state["user"] = updated_user
-                st.session_state["bike_weight_kg"] = float(updated_user.get("bike_weight_kg", 7.4))
-                # 시뮬레이터·훈련처방·파워진단 파생 세션 캐시도 새 프로필 기준으로 즉시 동기화
-                st.session_state["sim_target_weight"] = round(float(updated_user["target_weight_kg"]), 1)
-                st.session_state["sim_target_ftp"] = int(round(float(updated_user["ftp_w"])))
-                st.session_state["zones_goal_weight"] = round(float(updated_user["target_weight_kg"]), 1)
-                st.session_state.pop("cached_weak_domains", None)
+                _sync_derived_goal_session_state(updated_user)
                 st.session_state["flash_success"] = msg
                 st.rerun()
             else:
@@ -2680,9 +3021,40 @@ def render_view_home(
     display_unit = "tss" if active_unit_mode == "tss" else "km"
 
     # -----------------------------------------------------------------------
-    # 3. 히어로 코칭 헤드라인 & 인라인 요약 줄
+    # 3. 히어로 코칭 헤드라인 & 메인 대시보드 상단 목표 현황 카드
     # -----------------------------------------------------------------------
     uic.render_hero_coaching_banner(coaching_state=coaching_state, unit_mode=display_unit)
+
+    goal_summary = ae.calculate_goal_progress_summary(
+        current_weight=weight_kg,
+        current_ftp=ftp_w,
+        target_weight=u_dict.get("target_weight"),
+        target_ftp=u_dict.get("target_ftp"),
+        start_weight=u_dict.get("goal_start_weight"),
+        start_ftp=u_dict.get("goal_start_ftp"),
+    )
+    uic.render_goal_status_bento_card(goal_summary)
+
+    cfg_col1, cfg_col2 = st.columns(2, gap="medium")
+    with cfg_col1:
+        with st.expander("목표 체중 · FTP 설정", expanded=False):
+            _render_goal_setting_form(
+                users_ws=users_ws,
+                user=user,
+                form_key="home_goal_setting_form",
+            )
+    with cfg_col2:
+        with st.expander("내 신체 · FTP 프로필 빠른 수정", expanded=False):
+            _render_profile_editor_form(
+                users_ws=users_ws,
+                user=user,
+                current_weight=current_weight,
+                current_target_weight=current_target_weight,
+                bike_weight_kg=bike_weight_kg,
+                form_key="home_profile_update_form",
+            )
+
+    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
 
     # -----------------------------------------------------------------------
     # 4. 메인 2x2 글래스모피즘 벤토 그리드
@@ -2724,16 +3096,23 @@ def render_view_home(
     st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
 
     cur_wpk = ftp_w / weight_kg if weight_kg > 0 else 0.0
-    base_goal_wpk = float(safe_profile["goal_w_per_kg"])
-    if cur_wpk >= base_goal_wpk:
-        stepped_target_wpk = round((int(cur_wpk * 2.0) + 1) / 2.0, 2)
+    if goal_summary["has_goals"] and goal_summary["target_wpk"] is not None:
+        stepped_target_wpk = float(goal_summary["target_wpk"])
+        eff_goal_wt = float(goal_summary["target_weight_kg"])
+        eff_goal_ftp = float(goal_summary["target_ftp_w"])
     else:
-        stepped_target_wpk = base_goal_wpk
+        base_goal_wpk = float(safe_profile["goal_w_per_kg"])
+        if cur_wpk >= base_goal_wpk:
+            stepped_target_wpk = round((int(cur_wpk * 2.0) + 1) / 2.0, 2)
+        else:
+            stepped_target_wpk = base_goal_wpk
+        eff_goal_wt = goal_weight_kg
+        eff_goal_ftp = ftp_w
 
     plan_summary = ae.plan_target_training(
         ftp_w=ftp_w,
         weight_kg=weight_kg,
-        goal_weight_kg=goal_weight_kg,
+        goal_weight_kg=eff_goal_wt,
         goal_w_per_kg=stepped_target_wpk,
         weak_domains=weak_domains,
     )
@@ -2741,16 +3120,16 @@ def render_view_home(
         course_key="namsan",
         current_ftp=ftp_w,
         current_weight=weight_kg,
-        target_ftp=ftp_w,
-        target_weight=goal_weight_kg,
+        target_ftp=eff_goal_ftp,
+        target_weight=eff_goal_wt,
         bike_weight=bike_weight_kg,
     )
     bukak_pred = _sim_mod.predict_climb_comparison(
         course_key="bukak",
         current_ftp=ftp_w,
         current_weight=weight_kg,
-        target_ftp=ftp_w,
-        target_weight=goal_weight_kg,
+        target_ftp=eff_goal_ftp,
+        target_weight=eff_goal_wt,
         bike_weight=bike_weight_kg,
     )
     rider_category = _sim_mod.get_coggan_category(cur_wpk)
@@ -2778,7 +3157,7 @@ def render_view_home(
             )
 
     # -----------------------------------------------------------------------
-    # 5. 상세 PR 뷰 토글 활성 시 PR 하이라이트 및 빠른 프로필 편집 제공
+    # 5. 상세 PR 뷰 토글 활성 시 PR 하이라이트 표시
     # -----------------------------------------------------------------------
     if active_unit_mode == "pr":
         st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
@@ -2787,26 +3166,27 @@ def render_view_home(
         with pr_cols[0]:
             ld = hl.get("longest_distance") if isinstance(hl, dict) else None
             ld_name = str(ld.get("name") or "")[:18] if isinstance(ld, dict) else None
-            st.metric("최장 거리 PR", f"{ld['distance_km']:.1f} km" if isinstance(ld, dict) else "-", delta=ld_name or None, delta_color="off")
+            st.metric(
+                "최장 거리 PR",
+                f"{ld['distance_km']:.1f} km" if isinstance(ld, dict) else "-",
+                **build_static_metric_sub_kwargs(ld_name),
+            )
         with pr_cols[1]:
             he = hl.get("highest_elevation") if isinstance(hl, dict) else None
             he_name = str(he.get("name") or "")[:18] if isinstance(he, dict) else None
-            st.metric("최다 고도 PR", f"{he['elevation_gain_m']:,.0f} m" if isinstance(he, dict) else "-", delta=he_name or None, delta_color="off")
+            st.metric(
+                "최다 고도 PR",
+                f"{he['elevation_gain_m']:,.0f} m" if isinstance(he, dict) else "-",
+                **build_static_metric_sub_kwargs(he_name),
+            )
         with pr_cols[2]:
             hw = hl.get("highest_w_per_kg") if isinstance(hl, dict) else None
             hw_name = str(hw.get("name") or "")[:18] if isinstance(hw, dict) else None
-            st.metric("최고 W/kg PR", f"{hw['w_per_kg']:.2f} W/kg" if isinstance(hw, dict) else "파워 없음", delta=hw_name or None, delta_color="off")
-
-    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
-    with st.expander("내 신체 · FTP 프로필 빠른 수정", expanded=False):
-        _render_profile_editor_form(
-            users_ws=users_ws,
-            user=user,
-            current_weight=current_weight,
-            current_target_weight=current_target_weight,
-            bike_weight_kg=bike_weight_kg,
-            form_key="home_profile_update_form",
-        )
+            st.metric(
+                "최고 W/kg PR",
+                f"{hw['w_per_kg']:.2f} W/kg" if isinstance(hw, dict) else "파워 없음",
+                **build_static_metric_sub_kwargs(hw_name),
+            )
 
 
 def render_view_power(user: dict[str, Any], user_raw_df: pd.DataFrame, embedded: bool = False) -> None:
@@ -2954,8 +3334,27 @@ def render_view_load(user: dict[str, Any], user_raw_df: pd.DataFrame, embedded: 
         m_cols[2].metric("당일 Form (TSB)", f"{pmc['current_form']:+.1f}")
         if weekly_if["has_data"] and weekly_if["latest_week"]:
             lw = weekly_if["latest_week"]
-            tss_delta = f"4주 평균 대비 {lw['tss_vs_4w_pct']:+.1f}%" if pd.notna(lw.get("tss_vs_4w_pct")) else "기준 주차"
-            m_cols[3].metric("최근 주간 TSS", f"{lw['weekly_tss']:.0f}", delta=tss_delta)
+            raw_tss_pct = lw.get("tss_vs_4w_pct")
+            if pd.notna(raw_tss_pct):
+                tss_delta_kw = build_metric_delta_kwargs(
+                    float(raw_tss_pct),
+                    precision=1,
+                    unit="%",
+                    context="4주 평균 대비",
+                    zero_text="- (4주 평균과 동일)",
+                )
+            elif len(weekly_if.get("weekly_df", [])) <= 1:
+                tss_delta_kw = build_static_metric_sub_kwargs("기준 주차")
+            elif float(lw.get("weekly_tss", 0.0)) > 0.0 and float(lw.get("prev_4w_tss_avg", 0.0)) == 0.0:
+                tss_delta_kw = build_metric_delta_kwargs(
+                    float(lw["weekly_tss"]),
+                    precision=0,
+                    unit=" TSS",
+                    context="직전 4주 휴식 대비",
+                )
+            else:
+                tss_delta_kw = build_static_metric_sub_kwargs("- (변동 없음)")
+            m_cols[3].metric("최근 주간 TSS", f"{lw['weekly_tss']:.0f}", **tss_delta_kw)
         else:
             m_cols[3].metric("최근 주간 TSS", "-")
 
@@ -3080,15 +3479,19 @@ def render_view_sim(user: dict[str, Any], bike_weight_kg: float) -> None:
     user_weight = user.get("weight_kg") if isinstance(user, dict) else None
     if user_weight is None and isinstance(user, dict):
         user_weight = user.get("weight")
-    goal_weight = user.get("target_weight_kg") if isinstance(user, dict) else None
+    goal_weight = user.get("target_weight") if isinstance(user, dict) else None
+    if goal_weight is None and isinstance(user, dict):
+        goal_weight = user.get("target_weight_kg")
     if goal_weight is None and isinstance(user, dict):
         goal_weight = user.get("goal_weight_kg")
+    goal_ftp = user.get("target_ftp") if isinstance(user, dict) else None
 
     render_wkg_simulator(
         current_ftp=user_ftp,
         current_weight=user_weight,
         bike_weight=bike_weight_kg,
         default_goal_weight=goal_weight if goal_weight else 67.0,
+        default_goal_ftp=goal_ftp,
     )
 
 
@@ -3143,22 +3546,36 @@ def render_view_zones(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:
     zones_df = ae.get_coggan_zones(ftp_w=ftp_w, weight_kg=weight_kg)
 
     p_cols = st.columns(3)
+    delta_cur_w = float(plan["delta_watts_current_weight"])
     p_cols[0].metric(
         f"현재 체중({weight_kg:.1f}kg) 필요 FTP",
         f"{plan['required_ftp_current_weight']:.1f} W",
-        delta=f"추가 {plan['delta_watts_current_weight']:+.1f} W",
-        delta_color="inverse" if plan["delta_watts_current_weight"] > 0 else "normal",
+        **build_metric_delta_kwargs(
+            delta_cur_w,
+            precision=1,
+            unit=" W",
+            context="추가 필요" if round(delta_cur_w, 1) > 0 else "여유",
+            inverse=True,
+            zero_text="- (현재 FTP와 동일)",
+        ),
     )
+    delta_goal_w = float(plan["delta_watts_goal_weight"])
     p_cols[1].metric(
         f"목표 체중({goal_weight:.1f}kg) 필요 FTP",
         f"{plan['required_ftp_goal_weight']:.1f} W",
-        delta=f"감량만으로 {plan['wpk_by_weight_loss_only']:.2f} W/kg",
+        **build_metric_delta_kwargs(
+            delta_goal_w,
+            precision=1,
+            unit=" W",
+            context=f"체중 반영 시 {plan['wpk_by_weight_loss_only']:.2f} W/kg",
+            inverse=True,
+            zero_text=f"- (체중만으로 {plan['wpk_by_weight_loss_only']:.2f} W/kg 달성)",
+        ),
     )
     p_cols[2].metric(
         "Z2 유산소 상한선 (75% FTP)",
         f"{plan['z2_upper_w']} W",
-        delta=f"권장 {plan['z2_lower_w']} ~ {plan['z2_upper_w']} W",
-        delta_color="off",
+        **build_static_metric_sub_kwargs(f"권장 {plan['z2_lower_w']} ~ {plan['z2_upper_w']} W"),
     )
 
     st.markdown("#### 맞춤형 인터벌 블록 처방")
@@ -3213,6 +3630,11 @@ def render_view_logs(
                     format_func=lambda p: f"최근 최대 {p * 100}개 활동 확인",
                     key="logs_sync_max_pages",
                 )
+                sync_profile_logs = st.checkbox(
+                    "Strava 프로필 체중·FTP도 함께 반영",
+                    value=False,
+                    key="logs_sync_athlete_profile",
+                )
             with s_col2:
                 st.markdown("<div class='desktop-align-spacer'></div>", unsafe_allow_html=True)
                 if st.button("Strava 라이딩 즉시 동기화", width="stretch", type="primary", key="logs_sync_btn"):
@@ -3226,11 +3648,14 @@ def render_view_logs(
                                 client_secret=client_secret,
                                 max_pages=int(max_pages),
                                 per_page=100,
+                                users_ws=worksheets["users"],
+                                sync_athlete_profile=bool(sync_profile_logs),
                             )
+                            prof_note = " · 프로필 체중/FTP 동기화됨" if sync_result.get("profile_updated") else ""
                             st.session_state["flash_success"] = (
                                 f"동기화 완료: 신규 라이딩 {sync_result['added']}건 추가 "
                                 f"(중복 건너뜀 {sync_result['skipped_duplicate']}건, "
-                                f"비라이딩 제외 {sync_result['skipped_non_ride']}건)"
+                                f"비라이딩 제외 {sync_result['skipped_non_ride']}건{prof_note})"
                             )
                             st.session_state["dashboard_refreshed_at"] = datetime.now(uic.KST_TZ).strftime(
                                 "%Y-%m-%d %H:%M"
@@ -3426,6 +3851,11 @@ def render_view_sync(
                     format_func=lambda p: f"최대 최근 {p * 100}개 활동 확인",
                     key="sync_view_max_pages",
                 )
+                sync_profile_opt = st.checkbox(
+                    "Strava 프로필 체중·FTP도 함께 반영",
+                    value=False,
+                    key="sync_view_athlete_profile",
+                )
             with sc2:
                 st.markdown("<div class='desktop-align-spacer'></div>", unsafe_allow_html=True)
                 if st.button("Strava 라이딩 동기화", width="stretch", type="primary", key="sync_view_btn"):
@@ -3439,11 +3869,14 @@ def render_view_sync(
                                 client_secret=client_secret,
                                 max_pages=int(max_pages),
                                 per_page=100,
+                                users_ws=worksheets["users"],
+                                sync_athlete_profile=bool(sync_profile_opt),
                             )
+                            prof_note = " · 프로필 체중/FTP 동기화됨" if sync_result.get("profile_updated") else ""
                             st.session_state["flash_success"] = (
                                 f"동기화 완료: 신규 라이딩 {sync_result['added']}건 추가 "
                                 f"(중복 건너뜀 {sync_result['skipped_duplicate']}건, "
-                                f"비라이딩 제외 {sync_result['skipped_non_ride']}건)"
+                                f"비라이딩 제외 {sync_result['skipped_non_ride']}건{prof_note})"
                             )
                             st.session_state["dashboard_refreshed_at"] = datetime.now(uic.KST_TZ).strftime(
                                 "%Y-%m-%d %H:%M"
@@ -3503,8 +3936,15 @@ def render_view_sync(
 
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
 
-    # 3. 내 신체 · FTP 프로필 수정 및 계정 로그아웃
-    col_prof, col_acct = st.columns([2.3, 1.0], gap="medium")
+    # 3. 목표 체중 · FTP 설정, 내 신체 · FTP 프로필 수정 및 계정 로그아웃
+    col_goal, col_prof = st.columns(2, gap="medium")
+    with col_goal:
+        st.markdown("##### 목표 체중 · FTP 설정")
+        _render_goal_setting_form(
+            users_ws=worksheets["users"],
+            user=user,
+            form_key="sync_view_goal_setting_form",
+        )
     with col_prof:
         st.markdown("##### 내 신체 · FTP 프로필 설정")
         _render_profile_editor_form(
@@ -3515,29 +3955,31 @@ def render_view_sync(
             bike_weight_kg=bike_weight_kg,
             form_key="sync_view_profile_update_form",
         )
-    with col_acct:
-        with st.container(border=True):
-            st.markdown("##### 세션 관리")
-            st.caption(
-                f"현재 로그인 계정: **{user['nickname']}** (`{user['username']}`)\n\n"
-                "공용 기기 사용 후에는 로그아웃해 세션을 안전하게 종료하세요."
-            )
-            if st.button("로그아웃", width="stretch", key="sync_view_logout_btn"):
-                for pop_key in (
-                    "user",
-                    "active_app_view",
-                    "bike_weight_kg",
-                    "csv_panel_open",
-                    "sim_target_weight",
-                    "sim_target_ftp",
-                    "zones_goal_weight",
-                    "cached_weak_domains",
-                    "dashboard_refreshed_at",
-                    "home_unit_mode",
-                    "home_workout_env",
-                ):
-                    st.session_state.pop(pop_key, None)
-                st.rerun()
+
+    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown("##### 세션 관리")
+        st.caption(
+            f"현재 로그인 계정: **{user['nickname']}** (`{user['username']}`) — "
+            "공용 기기 사용 후에는 로그아웃해 세션을 안전하게 종료하세요."
+        )
+        if st.button("로그아웃", width="stretch", key="sync_view_logout_btn"):
+            for pop_key in (
+                "user",
+                "active_app_view",
+                "bike_weight_kg",
+                "csv_panel_open",
+                "sim_target_weight",
+                "sim_target_ftp",
+                "zones_goal_weight",
+                "zones_goal_wpk",
+                "cached_weak_domains",
+                "dashboard_refreshed_at",
+                "home_unit_mode",
+                "home_workout_env",
+            ):
+                st.session_state.pop(pop_key, None)
+            st.rerun()
 
 
 def render_view_admin(

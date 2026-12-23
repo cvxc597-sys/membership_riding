@@ -418,6 +418,7 @@ def render_wkg_simulator(
     current_weight: Any,
     bike_weight: float = DEFAULT_BIKE_WEIGHT,
     default_goal_weight: float = DEFAULT_GOAL_WEIGHT,
+    default_goal_ftp: float | None = None,
 ) -> None:
     """가상 W/kg & 남산·북악 업힐 클라이밍 시뮬레이터 UI를 렌더링한다."""
     safe_cur_ftp = safe_positive_float(current_ftp, DEFAULT_CURRENT_FTP, min_val=50.0, max_val=600.0)
@@ -426,12 +427,18 @@ def render_wkg_simulator(
     safe_default_goal_weight = safe_positive_float(
         default_goal_weight, DEFAULT_GOAL_WEIGHT, min_val=40.0, max_val=120.0
     )
+    safe_default_goal_ftp = safe_positive_float(
+        default_goal_ftp if default_goal_ftp is not None else safe_cur_ftp,
+        safe_cur_ftp,
+        min_val=80.0,
+        max_val=450.0,
+    )
 
     # 세션 상태 안전 초기화 (최초 1회)
     if "sim_target_weight" not in st.session_state:
         st.session_state["sim_target_weight"] = round(safe_default_goal_weight, 1)
     if "sim_target_ftp" not in st.session_state:
-        st.session_state["sim_target_ftp"] = int(round(max(80.0, min(450.0, safe_cur_ftp))))
+        st.session_state["sim_target_ftp"] = int(round(safe_default_goal_ftp))
 
     uic.render_subpage_glass_header(
         title="가상 W/kg & 남산·북악 업힐 시뮬레이터",
@@ -466,7 +473,7 @@ def render_wkg_simulator(
                     key="btn_reset_wkg_simulator",
                     width="stretch",
                     on_click=_reset_simulator_to_profile,
-                    args=(safe_default_goal_weight, safe_cur_ftp),
+                    args=(safe_default_goal_weight, safe_default_goal_ftp),
                 )
 
         slider_col1, slider_col2 = st.columns(2)
@@ -514,23 +521,48 @@ def render_wkg_simulator(
         kpi_cols[0].metric(
             "시뮬레이션 W/kg",
             f"{tgt_wpk:.2f} W/kg",
-            delta=f"{delta_wpk:+.2f} W/kg (현재 {cur_wpk:.2f})",
+            **uic.build_metric_delta_kwargs(
+                delta_wpk,
+                precision=2,
+                unit=" W/kg",
+                context=f"현재 {cur_wpk:.2f}",
+                zero_text=f"- (현재 {cur_wpk:.2f} 유지)",
+            ),
         )
         kpi_cols[1].metric(
             "목표 FTP 변화량",
             f"{target_ftp:.0f} W",
-            delta=f"{delta_ftp:+.0f} W (현재 {safe_cur_ftp:.0f}W)",
+            **uic.build_metric_delta_kwargs(
+                delta_ftp,
+                precision=0,
+                unit=" W",
+                context=f"현재 {safe_cur_ftp:.0f}W",
+                zero_text=f"- (현재 {safe_cur_ftp:.0f}W 유지)",
+            ),
         )
         kpi_cols[2].metric(
             "목표 체중 변화량",
             f"{target_weight:.1f} kg",
-            delta=f"{delta_weight:+.1f} kg (현재 {safe_cur_weight:.1f}kg)",
-            delta_color="inverse",
+            **uic.build_metric_delta_kwargs(
+                delta_weight,
+                precision=1,
+                unit=" kg",
+                context=f"현재 {safe_cur_weight:.1f}kg",
+                inverse=True,
+                zero_text=f"- (현재 {safe_cur_weight:.1f}kg 유지)",
+            ),
         )
+        saved_w_round = round(saved_watts_by_weight_loss)
         kpi_cols[3].metric(
             "미감량 시 필요 FTP",
             f"{needed_ftp_no_loss:.0f} W",
-            delta=f"체중 감량으로 {saved_watts_by_weight_loss:+.0f} W 절약",
+            **uic.build_metric_delta_kwargs(
+                saved_watts_by_weight_loss,
+                precision=0,
+                unit=" W",
+                context="감량 절약" if saved_w_round > 0 else "증량 추가 부담",
+                zero_text="- (체중 변동 없음)",
+            ),
         )
 
     if cur_category != tgt_category:
@@ -576,6 +608,9 @@ def render_wkg_simulator(
                 saved_label = "변화 없음 (0.0초)"
                 tone_cls = ""
 
+            speed_arrow_str = uic.format_delta_arrow_text(speed_diff, precision=1, unit=" km/h")
+            speed_delta_text = f"평속 {speed_arrow_str}" if speed_arrow_str != "-" else "평속 - (변동 없음)"
+
             climb_card_html = (
                 "<div class='glass-card'>"
                 "<div class='climb-course-header'>"
@@ -596,7 +631,7 @@ def render_wkg_simulator(
                 "<div class='climb-sub-box'>"
                 "<div class='climb-sub-label'>예상 시간 변화</div>"
                 f"<div class='climb-sub-value{tone_cls} tabular-nums'>{html.escape(saved_label)}</div>"
-                f"<div class='climb-sub-delta{tone_cls} tabular-nums'>평속 {speed_diff:+.1f} km/h</div>"
+                f"<div class='climb-sub-delta{tone_cls} tabular-nums'>{html.escape(speed_delta_text)}</div>"
                 "</div>"
                 "</div>"
                 "</div>"

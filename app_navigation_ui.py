@@ -139,6 +139,12 @@ def render_bento_kpi_2x2(cards: list[dict[str, Any]]) -> None:
     st.markdown(grid_html, unsafe_allow_html=True)
 
 
+build_metric_delta_kwargs = uic.build_metric_delta_kwargs
+build_static_metric_sub_kwargs = uic.build_static_metric_sub_kwargs
+format_delta_arrow_text = uic.format_delta_arrow_text
+render_goal_status_card = uic.render_goal_status_bento_card
+
+
 def render_app_shell(
     view_handlers: dict[str, Callable[[], None]],
     rider_name: str,

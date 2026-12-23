@@ -9,12 +9,17 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import html
+import inspect
 import math
 from typing import Any
 from urllib.parse import quote
 
 import pandas as pd
 import streamlit as st
+
+_METRIC_SUPPORTS_DELTA_ARROW: bool = (
+    "delta_arrow" in inspect.signature(st.metric).parameters
+)
 
 UI_THEME_VERSION = "glassmorphism_v7"
 KST_TZ = timezone(timedelta(hours=9))
@@ -121,6 +126,21 @@ SVG_RAW_MAP: dict[str, str] = {
         'stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">'
         '<rect x="5" y="11" width="14" height="10" rx="2.5"/>'
         '<path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>'
+        "</svg>"
+    ),
+    "target": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="12" cy="12" r="9"/>'
+        '<circle cx="12" cy="12" r="5"/>'
+        '<circle cx="12" cy="12" r="1.6"/>'
+        "</svg>"
+    ),
+    "check_circle": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="12" cy="12" r="9"/>'
+        '<path d="m8.5 12.3 2.3 2.4 4.8-5"/>'
         "</svg>"
     ),
 }
@@ -1608,6 +1628,125 @@ div[data-testid="stMarkdownContainer"] h4.climb-course-title,
     color: #FB7185;
 }}
 
+/* 메인 대시보드 목표 현황 글래스 카드 & 진행률 바 */
+.goal-glass-card {{
+    margin: 4px 0 12px 0;
+    padding: 18px 20px;
+}}
+.goal-glass-card-done {{
+    border-color: rgba(74, 222, 128, 0.48) !important;
+    box-shadow: 0 0 0 1px rgba(74, 222, 128, 0.20), 0 10px 28px rgba(15, 23, 42, 0.36) !important;
+}}
+.goal-title-row {{
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}}
+.goal-kpi-3grid {{
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 12px;
+    width: 100%;
+    min-width: 0;
+}}
+.goal-kpi-box {{
+    background: rgba(15, 23, 36, 0.58);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 14px;
+    padding: 13px 14px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}}
+.goal-kpi-box-done {{
+    background: rgba(20, 83, 45, 0.20);
+    border-color: rgba(74, 222, 128, 0.42);
+}}
+.goal-kpi-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}}
+.goal-kpi-label {{
+    font-size: 0.77rem;
+    font-weight: 600;
+    color: #94A3B8;
+    word-break: keep-all;
+}}
+.goal-kpi-pct {{
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: #818CF8;
+    font-variant-numeric: tabular-nums;
+}}
+.goal-kpi-pct-done {{
+    color: #4ADE80;
+}}
+.goal-kpi-target {{
+    font-size: 1.24rem;
+    font-weight: 700;
+    color: #F8FAFC;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+}}
+.goal-kpi-current {{
+    font-size: 0.75rem;
+    color: #94A3B8;
+    margin-bottom: 4px;
+    font-variant-numeric: tabular-nums;
+}}
+.goal-progress-track {{
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.09);
+    overflow: hidden;
+    margin-bottom: 4px;
+}}
+.goal-progress-fill {{
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #6366F1 0%, #38BDF8 100%);
+    transition: width 0.25s ease;
+}}
+.goal-progress-fill-done {{
+    background: linear-gradient(90deg, #22C55E 0%, #5CE65C 100%);
+}}
+.goal-kpi-rem {{
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: #E2E8F0;
+    font-variant-numeric: tabular-nums;
+    word-break: keep-all;
+}}
+.goal-kpi-rem-done {{
+    color: #4ADE80;
+}}
+.goal-empty-wrap {{
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}}
+.goal-empty-headline {{
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: #F8FAFC;
+    word-break: keep-all;
+}}
+.goal-empty-sub {{
+    font-size: 0.80rem;
+    color: #94A3B8;
+    line-height: 1.45;
+    word-break: keep-all;
+}}
+
 div[data-testid="stExpander"] {{
     background: rgba(24, 34, 48, 0.66) !important;
     backdrop-filter: blur(16px) !important;
@@ -1683,6 +1822,10 @@ button[data-baseweb="tab"][aria-selected="true"] {{
     }}
     .readiness-gauge-row {{
         grid-template-columns: minmax(0, 1fr);
+    }}
+    .goal-kpi-3grid {{
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
     }}
 
     /* 기본 다단 컬럼(2열 벤토, 남산·북악 2열, 필터·폼 등) -> 단일 컬럼 1열 스택 전환 */
@@ -1944,6 +2087,99 @@ def _compute_diverging_bar_geometry(position_pct: float) -> tuple[float, float]:
     width = max(3.5, 50.0 - clamped)
     left = max(3.5, 50.0 - width)
     return left, width
+
+
+# ---------------------------------------------------------------------------
+# 3-B. st.metric 증감 화살표(↑/↓/-) 안전 분기 유틸리티
+# ---------------------------------------------------------------------------
+
+
+def _with_delta_arrow_kw(base_kwargs: dict[str, Any], arrow: str) -> dict[str, Any]:
+    """현재 Streamlit 버전이 delta_arrow 인자를 지원하면 안전하게 포함해 반환한다."""
+    result = dict(base_kwargs)
+    if _METRIC_SUPPORTS_DELTA_ARROW:
+        result["delta_arrow"] = arrow
+    return result
+
+
+def build_metric_delta_kwargs(
+    delta_value: float | int | None,
+    *,
+    precision: int = 1,
+    unit: str = "",
+    context: str = "",
+    inverse: bool = False,
+    zero_text: str = "- (변동 없음)",
+    na_text: str | None = None,
+) -> dict[str, Any]:
+    """수치 증감(delta_value) 부호에 맞춰 st.metric의 delta·화살표 방향·색상을 정확히 분기한다.
+
+    - 양수(> 0): '+' 접두사 문자열 + 위쪽 화살표(up, ↑)
+    - 음수(< 0): '-' 접두사 문자열 + 아래쪽 화살표(down, ↓)
+      (Streamlit 내부 색상 판정이 첫 문자 '-' 기준이므로 context 설명은 수치 뒤에 배치)
+    - 변동 없음(== 0): 화살표 생략(off) + 중립 회색(off) + '-' 표시
+    - 결측(None/NaN): na_text 지정 시 화살표 없이 회색 표시, 미지정 시 delta 생략
+    """
+    if delta_value is None:
+        if na_text:
+            return _with_delta_arrow_kw({"delta": str(na_text), "delta_color": "off"}, "off")
+        return {"delta": None}
+
+    try:
+        numeric_val = float(delta_value)
+    except (TypeError, ValueError):
+        if na_text:
+            return _with_delta_arrow_kw({"delta": str(na_text), "delta_color": "off"}, "off")
+        return {"delta": None}
+
+    if not math.isfinite(numeric_val):
+        if na_text:
+            return _with_delta_arrow_kw({"delta": str(na_text), "delta_color": "off"}, "off")
+        return {"delta": None}
+
+    rounded_val = round(numeric_val, max(0, int(precision)))
+    if abs(rounded_val) == 0.0:
+        return _with_delta_arrow_kw({"delta": str(zero_text), "delta_color": "off"}, "off")
+
+    ctx_suffix = f" ({context})" if context else ""
+    color_mode = "inverse" if inverse else "normal"
+    num_str = f"{int(round(rounded_val)):+d}" if precision <= 0 else f"{rounded_val:+.{precision}f}"
+    delta_str = f"{num_str}{unit}{ctx_suffix}"
+    arrow_dir = "up" if rounded_val > 0.0 else "down"
+    return _with_delta_arrow_kw({"delta": delta_str, "delta_color": color_mode}, arrow_dir)
+
+
+def build_static_metric_sub_kwargs(text: str | None) -> dict[str, Any]:
+    """증감이 아닌 단순 부가 정보를 st.metric 하단에 표시할 때 고정 화살표(↑)를 제거한다."""
+    clean = str(text or "").strip()
+    if not clean:
+        return {"delta": None}
+    return _with_delta_arrow_kw({"delta": clean, "delta_color": "off"}, "off")
+
+
+def format_delta_arrow_text(
+    delta_value: float | int | None,
+    *,
+    precision: int = 2,
+    unit: str = "",
+) -> str:
+    """커스텀 HTML 카드용 증감 문자열(>0: '↑ +x', <0: '↓ -x', 0: '-')을 반환한다."""
+    if delta_value is None:
+        return "-"
+    try:
+        numeric_val = float(delta_value)
+    except (TypeError, ValueError):
+        return "-"
+    if not math.isfinite(numeric_val):
+        return "-"
+
+    rounded_val = round(numeric_val, max(0, int(precision)))
+    if abs(rounded_val) == 0.0:
+        return "-"
+
+    num_str = f"{int(round(rounded_val)):+d}" if precision <= 0 else f"{rounded_val:+.{precision}f}"
+    arrow = "↑" if rounded_val > 0.0 else "↓"
+    return f"{arrow} {num_str}{unit}"
 
 
 # ---------------------------------------------------------------------------
@@ -2547,7 +2783,12 @@ def render_power_uphill_bento_card(
     safe_wt = max(float(weight_kg or 70.0), 30.0)
     cur_wpk = safe_ftp / safe_wt
     delta_w = required_ftp_w - safe_ftp
-    delta_str = f" ({delta_w:+.0f}W)" if abs(delta_w) >= 1.0 else " (달성)"
+    if round(delta_w) > 0:
+        delta_str = f" (↑ +{delta_w:.0f}W 필요)"
+    elif round(delta_w) < 0:
+        delta_str = f" (↓ {delta_w:.0f}W 여유 · 달성)"
+    else:
+        delta_str = " (달성)"
 
     namsan_val = f"{namsan_res['current_time_str']} · {namsan_res['current_speed_kmh']:.1f}km/h"
     bukak_val = f"{bukak_res['current_time_str']} · {bukak_res['current_speed_kmh']:.1f}km/h"
@@ -2744,3 +2985,139 @@ def render_subpage_glass_header(
     </div>
     """
     st.markdown(_compact_html(header_html), unsafe_allow_html=True)
+
+
+def render_goal_status_bento_card(goal_summary: dict[str, Any]) -> None:
+    """메인 대시보드 상단에 목표 체중·목표 FTP·목표 W/kg 및 달성 진행률(Progress Bar) 글래스 카드를 렌더링한다."""
+    has_goals = bool(goal_summary.get("has_goals", False))
+    cur_w = float(goal_summary.get("current_weight_kg") or 0.0)
+    cur_f = float(goal_summary.get("current_ftp_w") or 0.0)
+    cur_wpk = float(goal_summary.get("current_wpk") or 0.0)
+    target_svg = get_svg_inline("target", size=18, color="#818CF8")
+    check_svg = get_svg_inline("check_circle", size=15, color="#4ADE80")
+
+    if not has_goals:
+        msg = html.escape(str(goal_summary.get("message") or "목표 체중과 FTP를 설정해보세요"))
+        partial_note = ""
+        raw_tw = goal_summary.get("target_weight_kg")
+        raw_tf = goal_summary.get("target_ftp_w")
+        if raw_tw is not None and raw_tf is None:
+            partial_note = f" (현재 목표 체중 {float(raw_tw):.1f}kg만 설정됨 · 목표 FTP를 함께 저장해 주세요)"
+        elif raw_tf is not None and raw_tw is None:
+            partial_note = f" (현재 목표 FTP {float(raw_tf):.0f}W만 설정됨 · 목표 체중을 함께 저장해 주세요)"
+
+        empty_html = f"""
+        <div class="glass-card goal-glass-card">
+            <div class="bc-header">
+                <span class="bc-title goal-title-row">{target_svg}<span>나의 목표 현황</span></span>
+                <span class="bc-pill bc-pill-slate">목표 미설정</span>
+            </div>
+            <div class="goal-empty-wrap">
+                <div class="goal-empty-headline">{msg}</div>
+                <div class="goal-empty-sub">
+                    현재 기준 프로필: 체중 <b class="tabular-nums">{cur_w:.1f}kg</b> · FTP <b class="tabular-nums">{cur_f:.0f}W</b>
+                    (<b class="tabular-nums">{cur_wpk:.2f} W/kg</b>){html.escape(partial_note)} —
+                    아래 <b>목표 체중 · FTP 설정</b>에서 목표를 저장하면 실시간 달성 진행률과 남은 수치가 자동으로 계산됩니다.
+                </div>
+            </div>
+        </div>
+        """
+        st.markdown(_compact_html(empty_html), unsafe_allow_html=True)
+        return
+
+    tgt_w = float(goal_summary["target_weight_kg"])
+    tgt_f = float(goal_summary["target_ftp_w"])
+    tgt_wpk = float(goal_summary["target_wpk"])
+
+    w_pct = max(0.0, min(100.0, float(goal_summary.get("weight_progress_pct", 0.0))))
+    f_pct = max(0.0, min(100.0, float(goal_summary.get("ftp_progress_pct", 0.0))))
+    wpk_pct = max(0.0, min(100.0, float(goal_summary.get("wpk_progress_pct", 0.0))))
+
+    w_done = bool(goal_summary.get("weight_achieved", False))
+    f_done = bool(goal_summary.get("ftp_achieved", False))
+    wpk_done = bool(goal_summary.get("wpk_achieved", False))
+    all_done = bool(goal_summary.get("all_achieved", False))
+
+    w_dir = str(goal_summary.get("weight_direction", "loss"))
+    w_dir_label = "감량" if w_dir == "loss" else ("증량" if w_dir == "gain" else "유지")
+
+    w_rem = html.escape(str(goal_summary.get("weight_remaining_text", "-")))
+    f_rem = html.escape(str(goal_summary.get("ftp_remaining_text", "-")))
+    wpk_rem = html.escape(str(goal_summary.get("wpk_remaining_text", "-")))
+
+    card_cls = "glass-card goal-glass-card goal-glass-card-done" if all_done else "glass-card goal-glass-card"
+    title_icon = get_svg_inline("check_circle", size=18, color="#4ADE80") if all_done else target_svg
+    header_pill = (
+        '<span class="bc-pill bc-pill-green">모든 목표 달성 완료!</span>'
+        if all_done
+        else f'<span class="bc-pill bc-pill-indigo">목표 {tgt_wpk:.2f} W/kg 도전 중</span>'
+    )
+
+    def _build_box(
+        label: str,
+        target_str: str,
+        current_str: str,
+        pct: float,
+        rem_str: str,
+        is_done: bool,
+    ) -> str:
+        box_cls = "goal-kpi-box goal-kpi-box-done" if is_done else "goal-kpi-box"
+        pct_cls = "goal-kpi-pct goal-kpi-pct-done" if is_done else "goal-kpi-pct"
+        fill_cls = "goal-progress-fill goal-progress-fill-done" if is_done else "goal-progress-fill"
+        rem_cls = "goal-kpi-rem goal-kpi-rem-done" if is_done else "goal-kpi-rem"
+        done_svg = check_svg if is_done else ""
+        pct_text = f"달성 {pct:.0f}%" if is_done else f"{pct:.0f}%"
+        return (
+            f'<div class="{box_cls}">'
+            f'<div class="goal-kpi-head">'
+            f'<span class="goal-kpi-label">{html.escape(label)}</span>'
+            f'<span class="{pct_cls}">{done_svg}<span>{pct_text}</span></span>'
+            f"</div>"
+            f'<div class="goal-kpi-target">{html.escape(target_str)}</div>'
+            f'<div class="goal-kpi-current">{html.escape(current_str)}</div>'
+            f'<div class="goal-progress-track">'
+            f'<div class="{fill_cls}" style="width:{pct:.1f}%;"></div>'
+            f"</div>"
+            f'<div class="{rem_cls}">{rem_str}</div>'
+            f"</div>"
+        )
+
+    boxes_html = "".join(
+        [
+            _build_box(
+                label=f"목표 체중 ({w_dir_label})",
+                target_str=f"{tgt_w:.1f} kg",
+                current_str=f"현재 {cur_w:.1f} kg",
+                pct=w_pct,
+                rem_str=w_rem,
+                is_done=w_done,
+            ),
+            _build_box(
+                label="목표 FTP",
+                target_str=f"{tgt_f:.0f} W",
+                current_str=f"현재 {cur_f:.0f} W",
+                pct=f_pct,
+                rem_str=f_rem,
+                is_done=f_done,
+            ),
+            _build_box(
+                label="목표 파워비 (W/kg)",
+                target_str=f"{tgt_wpk:.2f} W/kg",
+                current_str=f"현재 {cur_wpk:.2f} W/kg",
+                pct=wpk_pct,
+                rem_str=wpk_rem,
+                is_done=wpk_done,
+            ),
+        ]
+    )
+
+    card_html = f"""
+    <div class="{card_cls}">
+        <div class="bc-header">
+            <span class="bc-title goal-title-row">{title_icon}<span>나의 목표 현황 · 실시간 달성률</span></span>
+            {header_pill}
+        </div>
+        <div class="goal-kpi-3grid">{boxes_html}</div>
+    </div>
+    """
+    st.markdown(_compact_html(card_html), unsafe_allow_html=True)
