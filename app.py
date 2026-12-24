@@ -1,7 +1,7 @@
 """지인 공유용 회원제 Strava 라이딩 분석 웹앱.
 
-- 데이터 저장소: Google Sheets (users, tokens, activities 3개 탭)
-- 보안 원칙: SHA-256 + 랜덤 Salt 해싱, user_id 기반 완전 데이터 격리
+- 데이터 저장소: Google Sheets (users, tokens, activities, sessions 4개 탭)
+- 보안 원칙: SHA-256 + 랜덤 Salt 해싱, 세션 토큰 SHA-256 해시 저장, user_id 기반 완전 데이터 격리
 - 개인정보 규정: Strava 라이딩·생체 데이터는 외부 AI/LLM으로 전송하지 않으며
   오직 로컬 pandas/numpy 연산으로만 분석한다.
 """
@@ -30,6 +30,11 @@ import streamlit as st
 from google.oauth2.service_account import Credentials
 from gspread.exceptions import APIError
 from gspread.http_client import HTTPClient
+
+try:
+    import extra_streamlit_components as stx
+except ImportError:
+    stx = None
 
 import analytics_engine as ae
 import app_navigation_ui as _nav_mod
@@ -97,6 +102,10 @@ STRAVA_ATHLETE_URL = "https://www.strava.com/api/v3/athlete"
 STRAVA_ACTIVITIES_URL = "https://www.strava.com/api/v3/athlete/activities"
 TOKEN_REFRESH_BUFFER_SECONDS = 300  # 만료 5분 전 자동 갱신
 
+AUTH_COOKIE_NAME = "auth_token"
+AUTH_SESSION_DAYS = 30
+BANNED_ACCOUNT_MESSAGE = "이용이 제한된 계정입니다."
+
 WORKSHEET_SCHEMAS: dict[str, list[str]] = {
     "users": [
         "user_id",
@@ -136,6 +145,12 @@ WORKSHEET_SCHEMAS: dict[str, list[str]] = {
         "weighted_average_watts",
         "average_heartrate",
         "max_heartrate",
+    ],
+    "sessions": [
+        "token_hash",
+        "user_id",
+        "expires_at",
+        "created_at",
     ],
 }
 
@@ -282,7 +297,7 @@ def _safe_update_worksheet_range(worksheet: Any, values: list[list[Any]], range_
 
 
 def ensure_worksheets(spreadsheet: Any) -> dict[str, Any]:
-    """users, tokens, activities 3개 워크시트와 첫 행 헤더를 자동 초기화/하위호환 확장한다."""
+    """users, tokens, activities, sessions 워크시트와 첫 행 헤더를 자동 초기화/하위호환 확장한다."""
     existing_map = {ws.title: ws for ws in spreadsheet.worksheets()}
     worksheets: dict[str, Any] = {}
 
@@ -693,7 +708,7 @@ def register_user(
 
 
 def authenticate_user(users_ws: Any, username: str, password: str) -> tuple[bool, str, dict[str, Any] | None]:
-    """아이디와 비밀번호를 검증해 로그인 사용자 정보를 반환한다."""
+    """아이디와 비밀번호를 검증해 로그인 사용자 정보를 반환한다(차단 계정 검사 포함)."""
     clean_username = username.strip().lower()
     if not clean_username or not password:
         return False, "아이디와 비밀번호를 모두 입력해 주세요.", None
@@ -709,6 +724,10 @@ def authenticate_user(users_ws: Any, username: str, password: str) -> tuple[bool
     user_row = matched.iloc[0]
     if not verify_password(password, str(user_row["password_hash"])):
         return False, "아이디 또는 비밀번호가 올바르지 않습니다.", None
+
+    # 비밀번호 검증 통과 직후 계정 차단(banned) 상태 확인
+    if is_user_banned(user_row):
+        return False, BANNED_ACCOUNT_MESSAGE, None
 
     return True, "로그인되었습니다.", _row_to_user_session(user_row)
 
@@ -759,6 +778,445 @@ def _find_matching_user_rows(
             if cell_uname == clean_uname:
                 matched_row_indices.append(r_idx)
     return matched_row_indices
+
+
+# ---------------------------------------------------------------------------
+# Google Sheets sessions 탭 기반 자동 로그인(30일 쿠키) · banned 차단 · 세션 관리
+# ---------------------------------------------------------------------------
+
+
+def is_user_banned(user_or_status: Any) -> bool:
+    """사용자 객체 또는 status 값이 banned(대소문자 무시·공백 제거)인지 판별한다.
+
+    status 컬럼이 없거나 비어 있으면 정상 유저(False)로 간주한다.
+    """
+    if user_or_status is None:
+        return False
+    if isinstance(user_or_status, dict):
+        raw_status = user_or_status.get("status", "")
+    elif isinstance(user_or_status, pd.Series):
+        raw_status = user_or_status.get("status", "") if "status" in user_or_status.index else ""
+    else:
+        raw_status = user_or_status
+
+    clean_status = str(raw_status or "").strip().lower()
+    if not clean_status or clean_status in {"nan", "none"}:
+        return False
+    return clean_status == "banned"
+
+
+def check_user_status_in_sheet(users_ws: Any, user_id: str) -> tuple[bool, dict[str, Any] | None]:
+    """users 탭에서 user_id의 최신 계정 정보와 banned 차단 여부를 실시간 조회한다."""
+    clean_uid = str(user_id or "").strip()
+    if not clean_uid or users_ws is None:
+        return False, None
+
+    users_df = read_worksheet_df(users_ws, WORKSHEET_SCHEMAS["users"], use_cache=False)
+    if users_df.empty:
+        return False, None
+
+    matched = users_df[users_df["user_id"].astype(str).str.strip() == clean_uid]
+    if matched.empty:
+        return False, None
+
+    user_row = matched.iloc[0]
+    user_session = _row_to_user_session(user_row)
+    return is_user_banned(user_row), user_session
+
+
+def hash_token(raw_token: str) -> str:
+    """원본 세션 토큰 문자열을 SHA-256 16진수 해시 문자열로 변환한다."""
+    return hashlib.sha256(str(raw_token).encode("utf-8")).hexdigest()
+
+
+def _parse_session_iso_utc(raw_value: Any) -> datetime | None:
+    """sessions 시트의 ISO 포맷 문자열(YYYY-MM-DDTHH:MM:SS 등)을 UTC naive datetime으로 파싱한다."""
+    text = str(raw_value or "").strip()
+    if not text or text.lower() in {"nan", "none"}:
+        return None
+    normalized = text.replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        try:
+            dt = datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _get_or_create_sessions_worksheet(
+    sessions_ws: Any | None = None,
+    spreadsheet: Any | None = None,
+) -> Any:
+    """sessions 워크시트를 반환하고, 탭이나 1행 헤더가 없으면 자동으로 생성·초기화한다."""
+    expected_headers = list(WORKSHEET_SCHEMAS["sessions"])
+    ws = sessions_ws
+
+    if ws is None:
+        if spreadsheet is None:
+            spreadsheet, worksheets = _get_worksheets_with_reconnect()
+            ws = worksheets.get("sessions")
+        if ws is None and spreadsheet is not None:
+            try:
+                ws = spreadsheet.worksheet("sessions")
+            except Exception:
+                ws = spreadsheet.add_worksheet(
+                    title="sessions",
+                    rows=1000,
+                    cols=len(expected_headers),
+                )
+
+    if ws is None:
+        raise RuntimeError("sessions 워크시트를 초기화할 수 없습니다.")
+
+    # 1행 헤더 누락 방어 처리
+    try:
+        first_row = [str(cell).strip() for cell in ws.row_values(1)]
+        if not first_row or all(cell == "" for cell in first_row):
+            ws.update(values=[expected_headers], range_name="A1")
+        else:
+            missing = [col for col in expected_headers if col not in first_row]
+            if missing:
+                updated_headers = first_row + missing
+                if hasattr(ws, "col_count") and hasattr(ws, "add_cols"):
+                    col_count = getattr(ws, "col_count", len(updated_headers))
+                    if isinstance(col_count, int) and col_count < len(updated_headers):
+                        ws.add_cols(len(updated_headers) - col_count)
+                end_col = _col_index_to_letter(len(updated_headers))
+                ws.update(values=[updated_headers], range_name=f"A1:{end_col}1")
+    except Exception as exc:
+        logger.warning("sessions 헤더 확인/초기화 중 경고: %s", exc)
+
+    return ws
+
+
+def create_session_in_sheet(
+    user_id: str,
+    days: int = AUTH_SESSION_DAYS,
+    sessions_ws: Any | None = None,
+) -> str:
+    """랜덤 세션 토큰을 발급하고 SHA-256 해시만 sessions 탭에 저장한 뒤 원본 토큰을 반환한다."""
+    clean_uid = str(user_id or "").strip()
+    if not clean_uid:
+        raise ValueError("user_id는 비어 있을 수 없습니다.")
+
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hash_token(raw_token)
+
+    now_utc = datetime.now(timezone.utc)
+    created_at = now_utc.strftime("%Y-%m-%dT%H:%M:%S")
+    expires_at = (now_utc + timedelta(days=int(days))).strftime("%Y-%m-%dT%H:%M:%S")
+
+    ws = _get_or_create_sessions_worksheet(sessions_ws=sessions_ws)
+    sheet_headers = [str(h).strip() for h in ws.row_values(1)] or list(WORKSHEET_SCHEMAS["sessions"])
+    row_map = {
+        "token_hash": token_hash,
+        "user_id": clean_uid,
+        "expires_at": expires_at,
+        "created_at": created_at,
+    }
+    new_row = [row_map.get(col, "") for col in sheet_headers]
+    ws.append_row(new_row, value_input_option="RAW")
+    return raw_token
+
+
+def verify_session_from_sheet(
+    raw_token: str,
+    sessions_ws: Any | None = None,
+) -> str | None:
+    """원본 토큰을 SHA-256 해싱해 sessions 탭에서 조회하고 만료 전이면 user_id를 반환한다."""
+    if not raw_token or not isinstance(raw_token, str):
+        return None
+    clean_token = raw_token.strip()
+    if not clean_token:
+        return None
+
+    token_hash = hash_token(clean_token)
+    ws = _get_or_create_sessions_worksheet(sessions_ws=sessions_ws)
+    sessions_df = read_worksheet_df(ws, WORKSHEET_SCHEMAS["sessions"], use_cache=False)
+    if sessions_df.empty:
+        return None
+
+    matched = sessions_df[sessions_df["token_hash"].astype(str).str.strip() == token_hash]
+    if matched.empty:
+        return None
+
+    row = matched.iloc[-1]
+    expires_dt = _parse_session_iso_utc(row.get("expires_at"))
+    now_utc_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    if expires_dt is None or expires_dt <= now_utc_naive:
+        return None
+
+    uid = str(row.get("user_id", "")).strip()
+    return uid if uid and uid.lower() not in {"nan", "none"} else None
+
+
+def delete_session_from_sheet(
+    raw_token: str,
+    sessions_ws: Any | None = None,
+) -> int:
+    """원본 토큰의 해시값에 해당하는 행을 sessions 탭에서 찾아 삭제하고 삭제 건수를 반환한다."""
+    if not raw_token or not isinstance(raw_token, str):
+        return 0
+    clean_token = raw_token.strip()
+    if not clean_token:
+        return 0
+
+    token_hash = hash_token(clean_token)
+    ws = _get_or_create_sessions_worksheet(sessions_ws=sessions_ws)
+    matched_rows = _find_all_row_indices_by_value(ws, "token_hash", token_hash)
+    if not matched_rows:
+        return 0
+    return _delete_worksheet_rows_safely(ws, matched_rows)
+
+
+def get_active_session_counts(ws_sessions: Any) -> dict[str, int]:
+    """sessions 탭을 1회만 조회해 user_id별 활성 세션 개수를 딕셔너리로 집계해 반환한다."""
+    if ws_sessions is None:
+        return {}
+
+    values = ws_sessions.get_all_values()
+    if not values or len(values) <= 1:
+        return {}
+
+    headers = [str(h).strip() for h in values[0]]
+    if "user_id" not in headers:
+        return {}
+
+    uid_col = headers.index("user_id")
+    exp_col = headers.index("expires_at") if "expires_at" in headers else -1
+    now_utc_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    counts: dict[str, int] = {}
+    for row in values[1:]:
+        uid = str(row[uid_col]).strip() if uid_col < len(row) else ""
+        if not uid or uid.lower() in {"nan", "none"}:
+            continue
+
+        # expires_at 값이 존재하고 파싱 가능한 경우 만료된 세션은 활성 개수에서 제외
+        if exp_col >= 0 and exp_col < len(row):
+            raw_exp = str(row[exp_col]).strip()
+            if raw_exp:
+                exp_dt = _parse_session_iso_utc(raw_exp)
+                if exp_dt is not None and exp_dt <= now_utc_naive:
+                    continue
+
+        counts[uid] = counts.get(uid, 0) + 1
+
+    return counts
+
+
+def revoke_all_sessions_for_user(ws_sessions: Any, target_user_id: str) -> int:
+    """sessions 탭에서 target_user_id와 일치하는 모든 행을 아래에서 위 역순으로 삭제한다."""
+    clean_uid = str(target_user_id or "").strip()
+    if ws_sessions is None or not clean_uid:
+        return 0
+
+    values = ws_sessions.get_all_values()
+    if not values or len(values) <= 1:
+        return 0
+
+    headers = [str(h).strip() for h in values[0]]
+    if "user_id" not in headers:
+        return 0
+
+    uid_col = headers.index("user_id")
+    matched_rows: list[int] = []
+    for row_idx, row in enumerate(values[1:], start=2):
+        cell_uid = str(row[uid_col]).strip() if uid_col < len(row) else ""
+        if cell_uid == clean_uid:
+            matched_rows.append(row_idx)
+
+    if not matched_rows:
+        return 0
+
+    # 행 번호 밀림 방지를 위해 반드시 큰 행 번호(아래)부터 역순으로 delete_rows 실행
+    for row_idx in sorted(matched_rows, reverse=True):
+        ws_sessions.delete_rows(row_idx)
+
+    return len(matched_rows)
+
+
+def _init_cookie_manager() -> Any | None:
+    """앱 상단에서 extra_streamlit_components.CookieManager를 1회 초기화한다."""
+    if stx is None:
+        return None
+    try:
+        return stx.CookieManager(key="auth_cookie_manager")
+    except TypeError:
+        return stx.CookieManager()
+
+
+def _get_auth_cookie(cookie_manager: Any | None) -> str | None:
+    """브라우저 쿠키에서 auth_token 값을 안전하게 읽어온다."""
+    if cookie_manager is None:
+        return None
+    try:
+        all_cookies = cookie_manager.get_all()
+        if isinstance(all_cookies, dict):
+            raw_val = all_cookies.get(AUTH_COOKIE_NAME)
+            if isinstance(raw_val, str) and raw_val.strip():
+                return raw_val.strip()
+        raw_single = cookie_manager.get(AUTH_COOKIE_NAME)
+        if isinstance(raw_single, str) and raw_single.strip():
+            return raw_single.strip()
+    except Exception as exc:
+        logger.warning("쿠키 조회 중 예외 발생: %s", exc)
+    return None
+
+
+def _set_auth_cookie(
+    cookie_manager: Any | None,
+    raw_token: str,
+    days: int = AUTH_SESSION_DAYS,
+) -> bool:
+    """브라우저 쿠키에 auth_token을 유효기간(기본 30일)과 함께 저장한다."""
+    if cookie_manager is None or not raw_token:
+        return False
+    try:
+        expires_at = datetime.now() + timedelta(days=int(days))
+        set_params = inspect.signature(cookie_manager.set).parameters
+        kwargs: dict[str, Any] = {
+            "expires_at": expires_at,
+            "key": "set_auth_token_cookie",
+        }
+        if "same_site" in set_params:
+            kwargs["same_site"] = "lax"
+        cookie_manager.set(AUTH_COOKIE_NAME, str(raw_token), **kwargs)
+        return True
+    except Exception as exc:
+        logger.warning("쿠키 저장 중 예외 발생: %s", exc)
+        return False
+
+
+def _delete_auth_cookie(cookie_manager: Any | None) -> bool:
+    """브라우저 쿠키에서 auth_token을 삭제한다."""
+    if cookie_manager is None:
+        return False
+    try:
+        del_params = inspect.signature(cookie_manager.delete).parameters
+        if "key" in del_params:
+            cookie_manager.delete(AUTH_COOKIE_NAME, key="delete_auth_token_cookie")
+        else:
+            cookie_manager.delete(AUTH_COOKIE_NAME)
+        return True
+    except Exception as exc:
+        logger.warning("쿠키 삭제 중 예외 발생: %s", exc)
+        return False
+
+
+def _set_logged_in_session(user: dict[str, Any], raw_token: str | None = None) -> None:
+    """st.session_state의 user와 logged_in_user를 일관되게 동기화한다."""
+    st.session_state["user"] = user
+    st.session_state["logged_in_user"] = user
+    if raw_token:
+        st.session_state["current_auth_token"] = raw_token
+
+
+def _clear_logged_in_session(*, reset_auto_login: bool = True) -> None:
+    """로그인 및 뷰 파생 세션 상태를 깨끗하게 초기화한다."""
+    for pop_key in (
+        "user",
+        "logged_in_user",
+        "current_auth_token",
+        "active_app_view",
+        "bike_weight_kg",
+        "csv_panel_open",
+        "sim_target_weight",
+        "sim_target_ftp",
+        "zones_goal_weight",
+        "zones_goal_wpk",
+        "cached_weak_domains",
+        "dashboard_refreshed_at",
+        "home_unit_mode",
+        "home_workout_env",
+    ):
+        st.session_state.pop(pop_key, None)
+    if reset_auto_login:
+        st.session_state.pop("auto_login_checked", None)
+
+
+def _columns_centered(spec: Any) -> list[Any]:
+    """현재 설치된 Streamlit 버전이 vertical_alignment를 지원할 때만 적용해 컬럼을 생성한다."""
+    if "vertical_alignment" in inspect.signature(st.columns).parameters:
+        return st.columns(spec, vertical_alignment="center")
+    return st.columns(spec)
+
+
+def _attempt_auto_login(
+    worksheets: dict[str, Any],
+    cookie_manager: Any | None,
+    *,
+    skip_because_deleted: bool = False,
+) -> None:
+    """쿠키의 auth_token을 기반으로 세션당 1회 자동 로그인 및 banned 차단 검사를 수행한다."""
+    if skip_because_deleted:
+        return
+
+    # 이미 로그인된 세션이면 user / logged_in_user만 동기화하고 종료
+    existing_user = st.session_state.get("logged_in_user") or st.session_state.get("user")
+    if existing_user:
+        _set_logged_in_session(existing_user)
+        return
+
+    # Google Sheets API 과다 호출 방지: 세션당 1회만 검사
+    if st.session_state.get("auto_login_checked", False):
+        return
+
+    # 모바일 첫 렌더링 시 쿠키가 아직 도착하지 않았으면(None) API를 호출하지 않고 다음 리렌더를 대기
+    raw_token = _get_auth_cookie(cookie_manager)
+    if not raw_token:
+        return
+
+    # 실제 토큰이 감지되어 시트 검증을 수행할 때 1회 플래그를 확정
+    st.session_state["auto_login_checked"] = True
+    sessions_ws = _get_or_create_sessions_worksheet(worksheets.get("sessions"))
+
+    try:
+        verified_user_id = verify_session_from_sheet(raw_token, sessions_ws=sessions_ws)
+    except Exception as exc:
+        logger.warning("자동 로그인 세션 검증 실패: %s", exc)
+        return
+
+    if not verified_user_id:
+        # 시트에 없거나 만료된 토큰 쿠키는 정리
+        _delete_auth_cookie(cookie_manager)
+        return
+
+    # 자동 로그인 검증 직후 users 탭에서 banned 여부 확인
+    try:
+        banned, user_info = check_user_status_in_sheet(worksheets["users"], verified_user_id)
+    except Exception as exc:
+        logger.warning("자동 로그인 계정 상태 조회 실패: %s", exc)
+        return
+
+    if banned:
+        try:
+            delete_session_from_sheet(raw_token, sessions_ws=sessions_ws)
+        except Exception as exc:
+            logger.warning("차단 유저 세션 삭제 실패: %s", exc)
+        _delete_auth_cookie(cookie_manager)
+        _clear_logged_in_session(reset_auto_login=False)
+        st.session_state["auto_login_checked"] = True
+        st.session_state["auth_blocked_error"] = BANNED_ACCOUNT_MESSAGE
+        return
+
+    if user_info is None:
+        # 존재하지 않거나 강퇴된 계정이면 세션/쿠키 정리
+        try:
+            delete_session_from_sheet(raw_token, sessions_ws=sessions_ws)
+        except Exception:
+            pass
+        _delete_auth_cookie(cookie_manager)
+        _clear_logged_in_session(reset_auto_login=False)
+        st.session_state["auto_login_checked"] = True
+        return
+
+    st.session_state.pop("auth_blocked_error", None)
+    _set_logged_in_session(user_info, raw_token=raw_token)
 
 
 def update_user_profile(
@@ -1340,9 +1798,15 @@ def admin_expel_user(
         user_id=target_uid,
     )
 
-    # 2) users 시트에서 대상 회원 행 삭제
+    # 2) users 시트에서 대상 회원 행 삭제 및 sessions 탭 활성 세션 일괄 정리
     user_rows = _find_all_row_indices_by_value(users_ws, "user_id", target_uid)
     deleted_users = _delete_worksheet_rows_safely(users_ws, user_rows)
+    try:
+        sessions_ws = worksheets.get("sessions")
+        if sessions_ws is not None:
+            revoke_all_sessions_for_user(sessions_ws, target_uid)
+    except Exception as exc:
+        logger.warning("강퇴 회원의 sessions 정리 중 경고: %s", exc)
     clear_admin_members_cache()
 
     result = {
@@ -2609,12 +3073,17 @@ def _handle_strava_oauth_callback(worksheets: dict[str, Any]) -> None:
 
     # 리다이렉트 과정에서 세션이 초기화된 경우 서명 검증 통과 user_id로 안전 복원
     if current_user is None:
-        restored_user = get_user_by_id(worksheets["users"], state_user_id)
+        banned, restored_user = check_user_status_in_sheet(worksheets["users"], state_user_id)
+        if banned:
+            st.query_params.clear()
+            st.session_state["auth_blocked_error"] = BANNED_ACCOUNT_MESSAGE
+            st.error(BANNED_ACCOUNT_MESSAGE)
+            return
         if restored_user is None:
             st.query_params.clear()
             st.error("연동 대상 회원 정보를 찾을 수 없습니다. 다시 로그인해 주세요.")
             return
-        st.session_state["user"] = restored_user
+        _set_logged_in_session(restored_user)
 
     try:
         token_payload = exchange_strava_code(
@@ -2697,7 +3166,7 @@ def _render_privacy_and_strava_footer() -> None:
     )
 
 
-def _render_auth_page(users_ws: Any) -> None:
+def _render_auth_page(users_ws: Any, sessions_ws: Any | None = None) -> None:
     """로그인 및 즉시 회원가입 화면을 글래스모피즘 테마로 렌더링한다."""
     uic.inject_global_glass_css(show_rail=False)
     uic.render_subpage_glass_header(
@@ -2711,6 +3180,8 @@ def _render_auth_page(users_ws: Any) -> None:
         st.success(st.session_state.pop("flash_success"))
     if st.session_state.get("flash_error"):
         st.error(st.session_state.pop("flash_error"))
+    if st.session_state.get("auth_blocked_error"):
+        st.error(st.session_state["auth_blocked_error"])
 
     login_tab, signup_tab = st.tabs(["로그인", "회원가입"])
 
@@ -2718,13 +3189,40 @@ def _render_auth_page(users_ws: Any) -> None:
         with st.form("login_form"):
             username = st.text_input("아이디", placeholder="영문 소문자/숫자")
             password = st.text_input("비밀번호", type="password")
+            remember_me = st.checkbox(
+                "로그인 상태 유지 (30일)",
+                value=True,
+                key="login_remember_me",
+            )
             submitted = st.form_submit_button("로그인", width="stretch", type="primary")
             if submitted:
+                st.session_state.pop("auth_blocked_error", None)
                 ok, msg, user = authenticate_user(users_ws, username, password)
                 if ok and user:
-                    st.session_state["user"] = user
-                    st.success(msg)
-                    st.rerun()
+                    # 일반 로그인 성공 직후 users 탭의 최신 status 재확인 (banned 차단)
+                    banned, latest_user = check_user_status_in_sheet(users_ws, user["user_id"])
+                    if banned:
+                        st.error(BANNED_ACCOUNT_MESSAGE)
+                    else:
+                        final_user = latest_user or user
+                        raw_token: str | None = None
+                        if remember_me:
+                            try:
+                                raw_token = create_session_in_sheet(
+                                    final_user["user_id"],
+                                    days=AUTH_SESSION_DAYS,
+                                    sessions_ws=sessions_ws,
+                                )
+                                st.session_state["pending_cookie_set"] = {
+                                    "token": raw_token,
+                                    "days": AUTH_SESSION_DAYS,
+                                }
+                            except Exception as exc:
+                                logger.warning("자동 로그인 세션 생성 실패: %s", exc)
+                        _set_logged_in_session(final_user, raw_token=raw_token)
+                        st.session_state["auto_login_checked"] = True
+                        st.success(msg)
+                        st.rerun()
                 else:
                     st.error(msg)
 
@@ -2747,6 +3245,7 @@ def _render_auth_page(users_ws: Any) -> None:
 
             signup_submitted = st.form_submit_button("회원가입", width="stretch", type="primary")
             if signup_submitted:
+                st.session_state.pop("auth_blocked_error", None)
                 if new_password != confirm_password:
                     st.error("비밀번호와 비밀번호 확인이 일치하지 않습니다.")
                 else:
@@ -2760,7 +3259,8 @@ def _render_auth_page(users_ws: Any) -> None:
                         target_weight_kg=new_weight,
                     )
                     if ok and user:
-                        st.session_state["user"] = user
+                        _set_logged_in_session(user)
+                        st.session_state["auto_login_checked"] = True
                         st.success(f"{msg} 자동으로 로그인됩니다.")
                         st.rerun()
                     else:
@@ -2771,7 +3271,7 @@ def _render_auth_page(users_ws: Any) -> None:
 
 def _sync_derived_goal_session_state(updated_user: dict[str, Any]) -> None:
     """목표·프로필 저장 시 시뮬레이터 및 훈련 처방 뷰의 파생 session_state를 즉시 동기화한다."""
-    st.session_state["user"] = updated_user
+    _set_logged_in_session(updated_user)
     st.session_state["bike_weight_kg"] = float(updated_user.get("bike_weight_kg", 7.4))
 
     eff_tw = _safe_optional_positive_float(updated_user.get("target_weight")) or float(
@@ -3795,6 +4295,7 @@ def render_view_sync(
     current_target_weight: float,
     bike_weight_kg: float,
     is_admin: bool,
+    cookie_manager: Any | None = None,
 ) -> None:
     """[sync] 데이터 업로드·연동 뷰: CSV 파일 업로드, Strava OAuth 연동·동기화·삭제, 프로필 설정 및 로그아웃."""
     current_user_id = str(user.get("user_id", "")).strip()
@@ -3955,7 +4456,6 @@ def render_view_sync(
             bike_weight_kg=bike_weight_kg,
             form_key="sync_view_profile_update_form",
         )
-
     st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
     with st.container(border=True):
         st.markdown("##### 세션 관리")
@@ -3964,21 +4464,19 @@ def render_view_sync(
             "공용 기기 사용 후에는 로그아웃해 세션을 안전하게 종료하세요."
         )
         if st.button("로그아웃", width="stretch", key="sync_view_logout_btn"):
-            for pop_key in (
-                "user",
-                "active_app_view",
-                "bike_weight_kg",
-                "csv_panel_open",
-                "sim_target_weight",
-                "sim_target_ftp",
-                "zones_goal_weight",
-                "zones_goal_wpk",
-                "cached_weak_domains",
-                "dashboard_refreshed_at",
-                "home_unit_mode",
-                "home_workout_env",
-            ):
-                st.session_state.pop(pop_key, None)
+            # 1) sessions 탭에서 현재 쿠키 토큰 행 삭제
+            current_token = _get_auth_cookie(cookie_manager) or st.session_state.get("current_auth_token")
+            if current_token:
+                try:
+                    sessions_ws = _get_or_create_sessions_worksheet(worksheets.get("sessions"))
+                    delete_session_from_sheet(str(current_token), sessions_ws=sessions_ws)
+                except Exception as exc:
+                    logger.warning("로그아웃 중 sessions 행 삭제 경고: %s", exc)
+            # 2) 브라우저 쿠키 auth_token 삭제 예약 (st.rerun 후 로그인 화면 렌더 시 확실히 실행)
+            st.session_state.pop("pending_cookie_set", None)
+            st.session_state["pending_cookie_delete"] = True
+            # 3) 세션 로그인 정보 및 auto_login_checked 초기화 후 재실행
+            _clear_logged_in_session(reset_auto_login=True)
             st.rerun()
 
 
@@ -4100,6 +4598,80 @@ def render_view_admin(
     ]
     option_to_rec = dict(zip(all_member_options, member_records))
 
+    # 유저별 활성 세션 현황 및 행별 강제 로그아웃 테이블
+    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
+    with st.container(border=True, key="admin_session_table"):
+        st.markdown("#### 활성 세션 및 강제 로그아웃 관리")
+        st.caption("sessions 탭 기준으로 유저별 활성 자동 로그인 세션을 확인하고 즉시 종료합니다.")
+
+        admin_logout_flash = st.session_state.pop("admin_logout_flash", None)
+        if admin_logout_flash:
+            st.success(admin_logout_flash)
+
+        ws_sessions = _get_or_create_sessions_worksheet(worksheets.get("sessions"))
+        try:
+            active_session_counts = get_active_session_counts(ws_sessions)
+        except Exception as exc:
+            logger.warning("활성 세션 개수 조회 실패: %s", exc)
+            st.warning(f"활성 세션 정보를 불러오지 못했습니다: {_format_friendly_operational_error(exc)}")
+            active_session_counts = {}
+
+        # 상단 헤더 행 (모바일 넘침 방지를 위한 4열 비율)
+        hdr_cols = _columns_centered([2.2, 1.3, 1.3, 1.8])
+        hdr_cols[0].markdown("**아이디**")
+        hdr_cols[1].markdown("**상태**")
+        hdr_cols[2].markdown("**활성 세션**")
+        hdr_cols[3].markdown("**관리**")
+        st.divider()
+
+        for idx, rec in enumerate(member_records):
+            uid = str(rec["user_id"]).strip()
+            uname = str(rec["username"]).strip()
+            status_text = "차단됨" if is_user_banned(rec.get("status_code")) else "정상"
+            active_cnt = int(active_session_counts.get(uid, 0))
+
+            row_cols = _columns_centered([2.2, 1.3, 1.3, 1.8])
+            row_cols[0].markdown(f"`{uname}`")
+            row_cols[1].markdown(status_text)
+            row_cols[2].markdown(f"{active_cnt}개")
+
+            with row_cols[3]:
+                if uid == current_user_id:
+                    st.button(
+                        "본인 계정",
+                        key=f"force_logout_{uid}",
+                        disabled=True,
+                        width="stretch",
+                    )
+                elif active_cnt == 0:
+                    st.button(
+                        "강제 로그아웃",
+                        key=f"force_logout_{uid}",
+                        type="secondary",
+                        disabled=True,
+                        width="stretch",
+                    )
+                else:
+                    if st.button(
+                        "강제 로그아웃",
+                        key=f"force_logout_{uid}",
+                        type="primary",
+                        width="stretch",
+                    ):
+                        try:
+                            deleted = revoke_all_sessions_for_user(ws_sessions, uid)
+                            st.session_state["admin_logout_flash"] = (
+                                f"{uid} 계정의 활성 세션 {deleted}개를 삭제했습니다."
+                            )
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(
+                                f"강제 로그아웃 처리 중 오류가 발생했습니다: {_format_friendly_operational_error(exc)}"
+                            )
+
+            if idx < len(member_records) - 1:
+                st.divider()
+
     st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
     with st.expander("회원 강퇴 및 데이터 영구 삭제", expanded=True):
         expel_candidates = [rec for rec in member_records if rec["user_id"] != current_user_id]
@@ -4211,21 +4783,46 @@ def render_view_admin(
                         st.error(msg)
 
 
-def _render_dashboard(worksheets: dict[str, Any]) -> None:
+def _render_dashboard(
+    worksheets: dict[str, Any],
+    cookie_manager: Any | None = None,
+) -> None:
     """로그인한 회원의 좌측 아이콘 레일 기반 글래스모피즘 대시보드를 렌더링한다."""
-    session_user = st.session_state["user"]
+    session_user = st.session_state.get("logged_in_user") or st.session_state["user"]
     current_user_id = str(session_user["user_id"]).strip()
 
-    # 실시간 users 시트 동기화: 강퇴된 계정은 즉시 세션 종료, role 변경 시 즉시 반영
+    # 실시간 users 시트 동기화: 강퇴·차단된 계정은 즉시 세션 종료, role 변경 시 즉시 반영
     users_df = read_worksheet_df(worksheets["users"], WORKSHEET_SCHEMAS["users"])
     latest_user = _sync_session_user_from_df(users_df, current_user_id)
     if latest_user is None:
-        st.session_state.pop("user", None)
-        st.session_state.pop("active_app_view", None)
+        current_token = _get_auth_cookie(cookie_manager) or st.session_state.get("current_auth_token")
+        if current_token:
+            try:
+                sessions_ws = _get_or_create_sessions_worksheet(worksheets.get("sessions"))
+                delete_session_from_sheet(str(current_token), sessions_ws=sessions_ws)
+            except Exception:
+                pass
+        st.session_state["pending_cookie_delete"] = True
+        _clear_logged_in_session(reset_auto_login=True)
         st.session_state["flash_error"] = "계정이 존재하지 않거나 관리자에 의해 이용이 종료되었습니다."
         st.rerun()
 
-    st.session_state["user"] = latest_user
+    if is_user_banned(latest_user):
+        current_token = _get_auth_cookie(cookie_manager) or st.session_state.get("current_auth_token")
+        if current_token:
+            try:
+                sessions_ws = _get_or_create_sessions_worksheet(worksheets.get("sessions"))
+                delete_session_from_sheet(str(current_token), sessions_ws=sessions_ws)
+            except Exception:
+                pass
+        st.session_state.pop("pending_cookie_set", None)
+        st.session_state["pending_cookie_delete"] = True
+        _clear_logged_in_session(reset_auto_login=False)
+        st.session_state["auto_login_checked"] = True
+        st.session_state["auth_blocked_error"] = BANNED_ACCOUNT_MESSAGE
+        st.rerun()
+
+    _set_logged_in_session(latest_user)
     user = latest_user
     is_admin = is_admin_user(user)
 
@@ -4310,6 +4907,7 @@ def _render_dashboard(worksheets: dict[str, Any]) -> None:
             current_target_weight=current_target_weight,
             bike_weight_kg=bike_weight_kg,
             is_admin=is_admin,
+            cookie_manager=cookie_manager,
         ),
     }
 
@@ -4396,13 +4994,45 @@ def main() -> None:
         st.stop()
 
     try:
-        _, worksheets = _get_worksheets_with_reconnect()
+        spreadsheet, worksheets = _get_worksheets_with_reconnect()
+        # sessions 탭이 누락된 경우 예외 없이 자동 생성·초기화 보장
+        worksheets["sessions"] = _get_or_create_sessions_worksheet(
+            sessions_ws=worksheets.get("sessions"),
+            spreadsheet=spreadsheet,
+        )
     except Exception as exc:
         uic.inject_global_glass_css(show_rail=False)
         st.title("멤버십 라이딩 분석")
         st.error(f"Google Sheets 연결 또는 워크시트 초기화 실패: {_format_friendly_operational_error(exc)}")
         st.info("서비스 계정 이메일(`client_email`)에 해당 스프레드시트 편집 권한이 공유되어 있는지 확인해 주세요.")
         st.stop()
+
+    # 앱 상단에서 CookieManager 1회 초기화
+    cookie_manager = _init_cookie_manager()
+
+    # 직전 rerun에서 예약된 쿠키 저장/삭제 실행 (st.rerun 직전 호출 시 유실되는 문제 방지)
+    just_deleted_cookie = False
+    if st.session_state.pop("pending_cookie_delete", False):
+        _delete_auth_cookie(cookie_manager)
+        just_deleted_cookie = True
+    else:
+        pending_cookie = st.session_state.pop("pending_cookie_set", None)
+        if isinstance(pending_cookie, dict) and pending_cookie.get("token"):
+            _set_auth_cookie(
+                cookie_manager,
+                str(pending_cookie["token"]),
+                days=int(pending_cookie.get("days", AUTH_SESSION_DAYS)),
+            )
+
+    # 자동 로그인 검사 (세션당 1회, 모바일 첫 렌더링 쿠키 지연 대응)
+    try:
+        _attempt_auto_login(
+            worksheets=worksheets,
+            cookie_manager=cookie_manager,
+            skip_because_deleted=just_deleted_cookie,
+        )
+    except Exception as exc:
+        logger.warning("자동 로그인 처리 중 경고: %s", exc)
 
     # OAuth 콜백 및 화면 렌더링 시 전체 스택트레이스 대신 짧은 안내 메시지만 표시
     try:
@@ -4412,10 +5042,12 @@ def main() -> None:
         st.warning("Strava 연동 처리 중 일시적인 오류가 발생했습니다. 다시 로그인 후 시도해 주세요.")
 
     try:
-        if "user" not in st.session_state or not st.session_state["user"]:
-            _render_auth_page(worksheets["users"])
+        logged_in_user = st.session_state.get("logged_in_user") or st.session_state.get("user")
+        if not logged_in_user:
+            _render_auth_page(worksheets["users"], sessions_ws=worksheets.get("sessions"))
         else:
-            _render_dashboard(worksheets)
+            _set_logged_in_session(logged_in_user)
+            _render_dashboard(worksheets, cookie_manager=cookie_manager)
     except Exception as exc:
         logger.warning("Application render error: %s", exc)
         uic.inject_global_glass_css(show_rail=False)

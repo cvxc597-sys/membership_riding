@@ -1803,6 +1803,18 @@ button[data-baseweb="tab"][aria-selected="true"] {{
     color: #F8FAFC !important;
 }}
 
+/* 관리자 활성 세션 행별 테이블 공통(데스크톱 포함) 간격 및 텍스트 넘침 방지 */
+.st-key-admin_session_table hr {{
+    margin: 8px 0 !important;
+    border-color: rgba(255, 255, 255, 0.09) !important;
+}}
+.st-key-admin_session_table p,
+.st-key-admin_session_table code {{
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+    margin-bottom: 0 !important;
+}}
+
 /* -----------------------------------------------------------------------
    모바일·태블릿 레이아웃 일괄 전환 (@media (max-width: 768px))
    - 다단(2열/3열) 본문 카드 -> 1열 세로 스택 전환
@@ -1905,6 +1917,36 @@ button[data-baseweb="tab"][aria-selected="true"] {{
         flex: unset !important;
     }}
 
+    /* 관리자 활성 세션 행별 테이블: 모바일에서도 4열 비율 유지 및 넘침 방지 */
+    .st-key-admin_session_table div[data-testid="stHorizontalBlock"] {{
+        display: grid !important;
+        grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.3fr) minmax(0, 1.3fr) minmax(0, 1.8fr) !important;
+        align-items: center !important;
+        gap: 8px !important;
+        width: 100% !important;
+    }}
+    .st-key-admin_session_table div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        flex: unset !important;
+    }}
+    .st-key-admin_session_table p,
+    .st-key-admin_session_table code {{
+        font-size: 0.82rem !important;
+        overflow-wrap: anywhere !important;
+        word-break: break-word !important;
+        margin-bottom: 0 !important;
+    }}
+    .st-key-admin_session_table button {{
+        min-height: 34px !important;
+        padding: 4px 8px !important;
+        font-size: 0.78rem !important;
+    }}
+    .st-key-admin_session_table hr {{
+        margin: 8px 0 !important;
+    }}
+
     div[data-testid="stMetric"] {{
         padding: 12px 13px !important;
     }}
@@ -1966,6 +2008,20 @@ button[data-baseweb="tab"][aria-selected="true"] {{
     .st-key-hero_unit_toggle button span {{
         font-size: 0.75rem !important;
         padding: 0 4px !important;
+    }}
+    .st-key-admin_session_table div[data-testid="stHorizontalBlock"] {{
+        grid-template-columns: minmax(0, 1.8fr) minmax(0, 1.0fr) minmax(0, 1.0fr) minmax(0, 1.9fr) !important;
+        gap: 6px !important;
+    }}
+    .st-key-admin_session_table p,
+    .st-key-admin_session_table code {{
+        font-size: 0.75rem !important;
+    }}
+    .st-key-admin_session_table button,
+    .st-key-admin_session_table button p {{
+        font-size: 0.72rem !important;
+        padding: 3px 5px !important;
+        line-height: 1.2 !important;
     }}
     .hero-meta-date {{
         font-size: 0.77rem;
