@@ -426,11 +426,17 @@ pre {{
     overflow-x: auto !important;
 }}
 
-/* Plotly 우측 상단 툴바 및 Vega 액션 메뉴가 차트 제목과 겹치지 않도록 숨김 */
+/* Plotly 우측 상단 툴바 및 Vega 액션 메뉴가 차트 제목과 겹치지 않도록 숨김 + vega-embed 우측 38px 여백 제거 */
 .js-plotly-plot .plotly .modebar,
 .modebar-container,
 div[data-testid="stVegaLiteChart"] details {{
     display: none !important;
+}}
+div[data-testid="stVegaLiteChart"] .vega-embed,
+div[data-testid="stVegaLiteChart"] .vega-embed.has-actions {{
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    width: 100% !important;
 }}
 
 /* 데스크톱 수평 폼 버튼 정렬 보조 스페이서 */
@@ -2045,6 +2051,11 @@ button[data-baseweb="tab"][aria-selected="true"] {{
         padding: 16px 15px !important;
         border-radius: 16px !important;
     }}
+    div[data-testid="stVerticalBlockBorderWrapper"]:has([data-testid="stVegaLiteChart"]),
+    div[data-testid="stVerticalBlockBorderWrapper"]:has([data-testid="stPlotlyChart"]) {{
+        padding-left: 10px !important;
+        padding-right: 10px !important;
+    }}
     .donut-svg {{
         max-width: 148px;
     }}
@@ -2211,6 +2222,38 @@ def build_static_metric_sub_kwargs(text: str | None) -> dict[str, Any]:
     if not clean:
         return {"delta": None}
     return _with_delta_arrow_kw({"delta": clean, "delta_color": "off"}, "off")
+
+
+def build_plotly_bottom_legend_layout(
+    *,
+    top_margin: int = 64,
+    bottom_margin: int = 78,
+    side_margin: int = 8,
+) -> dict[str, Any]:
+    """모바일 좁은 폭에서도 잘리지 않는 컨테이너 전체 폭 기준 Plotly 하단 범례·여백 공통 레이아웃을 반환한다."""
+    return {
+        "legend": {
+            "orientation": "h",
+            "xref": "container",
+            "yref": "container",
+            "x": 0.0,
+            "xanchor": "left",
+            "y": 0.0,
+            "yanchor": "bottom",
+            "title": {"text": ""},
+            "indentation": -2,
+            "itemwidth": 30,
+            "tracegroupgap": 4,
+            "font": {"color": "#CBD5E1", "size": 11},
+        },
+        "margin": {
+            "l": int(side_margin),
+            "r": int(side_margin),
+            "t": int(top_margin),
+            "b": int(bottom_margin),
+            "autoexpand": True,
+        },
+    }
 
 
 def format_delta_arrow_text(

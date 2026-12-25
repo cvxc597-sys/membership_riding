@@ -59,6 +59,7 @@ if (
     or not hasattr(uic, "inject_global_glass_css")
     or not hasattr(uic, "render_goal_status_bento_card")
     or not hasattr(uic, "build_metric_delta_kwargs")
+    or not hasattr(uic, "build_plotly_bottom_legend_layout")
 ):
     uic = importlib.reload(uic)
 if (
@@ -75,6 +76,7 @@ if (
     getattr(_sim_mod, "UI_THEME_VERSION", "") != UI_THEME_VERSION
     or not hasattr(_sim_mod, "render_wkg_simulator")
     or "default_goal_ftp" not in inspect.signature(_sim_mod.render_wkg_simulator).parameters
+    or not hasattr(_sim_mod, "PLOTLY_RESPONSIVE_LEGEND_V1")
 ):
     _sim_mod = importlib.reload(_sim_mod)
 
@@ -3108,13 +3110,33 @@ def _handle_strava_oauth_callback(worksheets: dict[str, Any]) -> None:
         st.rerun()
 
 
-def _style_altair_glass_chart(chart: Any, height: int = 260) -> Any:
-    """Altair 차트에 글래스모피즘 다크 투명 배경, 상단 여유 패딩 및 하단 가로 범례 테마를 적용한다."""
-    return (
+class _ResponsiveAltairChart:
+    """Altair 차트를 Vega-Lite 스펙으로 직렬화할 때 컨테이너 전체 경계(bounds) 기준 좌측 정렬 범례 레이아웃을 주입한다."""
+
+    def __init__(self, chart: Any, legend_layout: dict[str, Any]) -> None:
+        object.__setattr__(self, "_chart", chart)
+        object.__setattr__(self, "_legend_layout", legend_layout)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._chart, name)
+
+    def to_dict(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        spec = self._chart.to_dict(*args, **kwargs)
+        spec.setdefault("config", {}).setdefault("legend", {})["layout"] = self._legend_layout
+        return spec
+
+
+def _style_altair_glass_chart(
+    chart: Any,
+    height: int = 260,
+    legend_columns: int = 2,
+) -> Any:
+    """Altair 차트에 글래스모피즘 다크 투명 배경, 최소 좌우 여백 및 컨테이너 전체 폭 기준 2열 하단 범례를 일괄 적용한다."""
+    styled_chart = (
         chart.properties(
             height=height,
             background="transparent",
-            padding={"top": 14, "bottom": 8, "left": 4, "right": 8},
+            padding={"top": 12, "bottom": 6, "left": 0, "right": 4},
         )
         .configure_view(strokeOpacity=0)
         .configure_axis(
@@ -3125,15 +3147,45 @@ def _style_altair_glass_chart(chart: Any, height: int = 260) -> Any:
             titleColor="#CBD5E1",
             labelFont="Pretendard Variable, Pretendard, sans-serif",
             titleFont="Pretendard Variable, Pretendard, sans-serif",
+            labelFontSize=11,
+            titleFontSize=11.5,
+            labelPadding=5,
+            titlePadding=6,
         )
         .configure_legend(
             orient="bottom",
             direction="horizontal",
+            columns=max(1, int(legend_columns)),
+            gridAlign="each",
+            title=None,
+            titlePadding=0,
+            padding=0,
+            offset=10,
+            columnPadding=10,
+            rowPadding=5,
+            symbolSize=68,
+            symbolOffset=0,
+            labelOffset=4,
+            labelPadding=4,
+            labelFontSize=11,
+            titleFontSize=11,
+            labelLimit=160,
             labelColor="#CBD5E1",
             titleColor="#94A3B8",
             labelFont="Pretendard Variable, Pretendard, sans-serif",
             titleFont="Pretendard Variable, Pretendard, sans-serif",
         )
+    )
+    # Vega 기본값(frame='group': Y축 안쪽 데이터 영역 기준) 대신 전체 차트 컨테이너 경계(frame='bounds') 좌측 끝으로 범례를 당김
+    return _ResponsiveAltairChart(
+        styled_chart,
+        legend_layout={
+            "bottom": {
+                "anchor": "start",
+                "frame": "bounds",
+                "margin": 0,
+            }
+        },
     )
 
 
@@ -3886,7 +3938,7 @@ def render_view_load(user: dict[str, Any], user_raw_df: pd.DataFrame, embedded: 
         )
         zero_rule = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(strokeDash=[4, 4], color="#94A3B8").encode(y="y:Q")
         danger_rule = alt.Chart(pd.DataFrame({"y": [-30]})).mark_rule(strokeDash=[3, 3], color="#FB7185").encode(y="y:Q")
-        st.altair_chart(_style_altair_glass_chart(base_lines + zero_rule + danger_rule, height=270), width="stretch")
+        st.altair_chart(_style_altair_glass_chart(base_lines + zero_rule + danger_rule, height=285), width="stretch")
 
     # 주간(W-SUN) IF 강도 누적 막대 그래프
     if weekly_if["has_data"] and not weekly_if["weekly_df"].empty:
@@ -3925,7 +3977,7 @@ def render_view_load(user: dict[str, Any], user_raw_df: pd.DataFrame, embedded: 
                     ],
                 )
             )
-            st.altair_chart(_style_altair_glass_chart(stacked_bar, height=230), width="stretch")
+            st.altair_chart(_style_altair_glass_chart(stacked_bar, height=245), width="stretch")
 
 
 def render_view_analysis(user: dict[str, Any], user_raw_df: pd.DataFrame) -> None:

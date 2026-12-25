@@ -19,6 +19,7 @@ import streamlit as st
 import ui_components as uic
 
 UI_THEME_VERSION = "glassmorphism_v7"
+PLOTLY_RESPONSIVE_LEGEND_V1 = True
 
 # ---------------------------------------------------------------------------
 # 기본 폴백 및 사이클링 물리 상수
@@ -265,14 +266,21 @@ def build_power_curve_figure(
 
     max_watts = max(max(cur_watts, default=100.0), max(tgt_watts, default=100.0), 100.0)
 
+    common_legend_layout = uic.build_plotly_bottom_legend_layout(
+        top_margin=64,
+        bottom_margin=78,
+        side_margin=8,
+    )
+
     fig.update_layout(
         title={
             "text": "파워 지속 곡선 비교 (15초 · 1분 · 5분 · 20분 · 60분)",
-            "x": 0.01,
+            "x": 0.0,
             "xanchor": "left",
+            "xref": "container",
             "y": 0.95,
             "yanchor": "top",
-            "font": {"color": "#E2E8F0", "size": 14.5},
+            "font": {"color": "#E2E8F0", "size": 14},
         },
         xaxis_title="지속 구간",
         yaxis_title="예상 최고 파워 (W)",
@@ -280,22 +288,22 @@ def build_power_curve_figure(
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(15, 23, 36, 0.35)",
         font={"family": "Pretendard Variable, Pretendard, sans-serif", "color": "#CBD5E1"},
-        xaxis={"gridcolor": "rgba(255,255,255,0.07)", "zerolinecolor": "rgba(255,255,255,0.10)"},
+        xaxis={
+            "gridcolor": "rgba(255,255,255,0.07)",
+            "zerolinecolor": "rgba(255,255,255,0.10)",
+            "automargin": True,
+            "title_standoff": 8,
+        },
         yaxis={
             "gridcolor": "rgba(255,255,255,0.07)",
             "zerolinecolor": "rgba(255,255,255,0.10)",
             "range": [0, round(max_watts * 1.18, 1)],
+            "automargin": True,
+            "title_standoff": 6,
         },
-        legend={
-            "orientation": "h",
-            "yanchor": "top",
-            "y": -0.22,
-            "xanchor": "left",
-            "x": 0,
-            "font": {"color": "#CBD5E1", "size": 11.5},
-        },
-        margin={"l": 16, "r": 16, "t": 68, "b": 80},
-        height=375,
+        legend=common_legend_layout["legend"],
+        margin=common_legend_layout["margin"],
+        height=380,
     )
     return fig
 
